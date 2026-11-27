@@ -15,6 +15,7 @@ import {
 } from "@/lib/status";
 import type { SchemaEnvelope } from "@/lib/schema";
 import { DataModelPanel } from "./data-model-panel";
+import { TorPanel } from "./tor-panel";
 import { Panel, SignalDot, SignalPill } from "./signal";
 
 const AUTO_REFRESH_MS = 15_000;
@@ -146,6 +147,7 @@ export function StatusDashboard() {
       ) : null}
 
       <DataModelPanel envelope={schema} />
+      <TorPanel />
     </div>
   );
 }

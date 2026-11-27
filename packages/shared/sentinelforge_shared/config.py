@@ -129,6 +129,8 @@ class SharedSettings(BaseSettings):
     llm_max_retries: int = Field(default=3, ge=0, le=10)
 
     # tor
+    tor_enabled: bool = True
+    tor_host: str = "tor"
     tor_socks_port: int = Field(default=9050, ge=1, le=65535)
     tor_control_port: int = Field(default=9051, ge=1, le=65535)
     tor_http_tunnel_port: int = Field(default=8118, ge=1, le=65535)

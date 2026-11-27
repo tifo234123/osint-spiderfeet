@@ -208,6 +208,23 @@ Every key starts with `tenants/<tenant_id>/`. No bucket has an anonymous policy;
 - Blank page or network errors in the browser console: `NEXT_PUBLIC_API_BASE_URL` must be the api as the **browser** sees it (`http://localhost:8000`); server components use `API_INTERNAL_URL` (`http://api:8000`). `NEXT_PUBLIC_*` is baked in at build time — after changing it, `make build && make up`.
 - CORS errors: add the web origin to `CORS_ORIGINS` (comma-separated, never `*` in production), then `dc up -d api`.
 
+### 6.8 Tor
+
+The `tor` service runs Alpine Tor as the non-root `tor` user on `tor_net` with no ports published to the host. Only `api` and `worker` join `tor_net`; `web` stays strictly on `sentinelforge_net`. At startup `entrypoint.sh` hashes `TOR_CONTROL_PASSWORD` into `/tmp/torrc` (never logged) with `IsolateSOCKSAuth` enabled for per-source circuit isolation.
+
+- Check bootstrap and health:
+  ```bash
+  dc ps tor
+  dc logs -f tor
+  dc exec tor /entrypoint.sh healthcheck
+  curl -s localhost:8000/api/v1/tor/health | jq
+  ```
+- First boot takes 15–45s to reach `PROGRESS=100` (Compose allows `start_period: 90s`, `retries: 12`). Subsequent boots reuse cached consensus in the `tor_data` volume (`/var/lib/tor`) and bootstrap faster.
+- Bootstrap stuck below 100%: verify the host allows outbound Tor connections from Docker (`tor_net` has `internal: false` so Tor can reach entry guards), check system clock skew, and inspect `dc logs tor`. If cached consensus is corrupt, stop `tor`, remove `sentinelforge_tor_data`, and run `dc up -d tor`.
+- Control port auth failure (`515` / `Auth failed`): `TOR_CONTROL_PASSWORD` changed in `.env` without recreating the containers — run `dc up -d tor api worker` (`restart` does not reload `.env`).
+- Disable Tor temporarily: set `TOR_ENABLED=false` in `.env` and run `dc up -d api worker`. `/health/ready` skips the Tor check when disabled or unconfigured.
+- Circuit budgets and backoff: each source is capped at `TOR_MAX_CIRCUITS_PER_SOURCE` (1–8, default 3) with a `TOR_CIRCUIT_COOLDOWN_SECONDS` cooldown (default 60s) between rotations. Repeated relay failures add relay fingerprints to `ExcludeNodes` and back off up to 6 hours; `.onion` sources never fall back to clearnet and are disabled after 24 hours at the cap.
+
 ## 7. Rollback
 
 Decide first whether the bad change touched the database schema. The PR's **Migrations** section says so.

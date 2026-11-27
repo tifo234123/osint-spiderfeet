@@ -1,6 +1,7 @@
-import { isSchemaStatusResponse, isSystemStatusResponse } from "@sentinelforge/shared-ts";
+import { isSchemaStatusResponse, isSystemStatusResponse, isTorHealthStatus } from "@sentinelforge/shared-ts";
 import type { SchemaEnvelope } from "./schema";
 import type { StatusEnvelope, UpstreamEnvelope, UpstreamFailure } from "./status";
+import type { TorHealthStatus } from "@sentinelforge/shared-ts";
 
 export const DEFAULT_API_INTERNAL_URL = "http://127.0.0.1:8000";
 // The api's own probe budget is ~2.5 s; 5 s leaves room for a cold container without
@@ -108,6 +109,26 @@ export function fetchSchemaStatus(
       label: "schema",
       model: "SchemaStatusResponse",
       guard: isSchemaStatusResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+  );
+}
+
+export type TorHealthEnvelope = UpstreamEnvelope<TorHealthStatus>;
+
+export function fetchTorHealth(
+  baseUrl: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<TorHealthEnvelope> {
+  return fetchUpstream(
+    {
+      path: "/api/v1/tor/health",
+      label: "tor-health",
+      model: "TorHealthStatus",
+      guard: isTorHealthStatus,
     },
     baseUrl,
     fetchImpl,

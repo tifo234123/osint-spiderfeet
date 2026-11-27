@@ -159,6 +159,22 @@ export const DEFAULT_MINIO_BUCKETS = [
 
 // ---------------------------------------------------------------- health and status
 
+export const TOR_HEALTH_STATUSES = ["ok", "bootstrapping", "error", "unconfigured"] as const;
+export type TorHealthState = (typeof TOR_HEALTH_STATUSES)[number];
+
+export interface TorHealthStatus {
+  enabled: boolean;
+  status: TorHealthState;
+  bootstrap_progress: number;
+  socks_port: number;
+  http_tunnel_port: number;
+  active_circuits: number;
+  excluded_nodes: number;
+  newnym_cooldown_remaining_s: number;
+  clearnet_fallback_enabled: boolean;
+  detail: string | null;
+}
+
 export interface HealthLiveResponse {
   status: "ok";
   service: string;
@@ -574,4 +590,30 @@ export function isSchemaStatusResponse(value: unknown): value is SchemaStatusRes
     Object.values(value.tables).every(isNonNegativeInteger) &&
     isStringArray(value.buckets)
   );
+}
+
+export function isTorHealthState(value: unknown): value is TorHealthState {
+  return isMember(TOR_HEALTH_STATUSES, value);
+}
+
+export function isTorHealthStatus(value: unknown): value is TorHealthStatus {
+  if (!isRecord(value)) return false;
+  if (typeof value.enabled !== "boolean") return false;
+  if (!isTorHealthState(value.status)) return false;
+  const bootstrapProgress = value.bootstrap_progress;
+  if (typeof bootstrapProgress !== "number" || !Number.isInteger(bootstrapProgress) || bootstrapProgress < 0 || bootstrapProgress > 100) return false;
+  const socksPort = value.socks_port;
+  if (typeof socksPort !== "number" || !Number.isInteger(socksPort) || socksPort < 0 || socksPort > 65535) return false;
+  const httpTunnelPort = value.http_tunnel_port;
+  if (typeof httpTunnelPort !== "number" || !Number.isInteger(httpTunnelPort) || httpTunnelPort < 0 || httpTunnelPort > 65535) return false;
+  const activeCircuits = value.active_circuits;
+  if (typeof activeCircuits !== "number" || !Number.isInteger(activeCircuits) || activeCircuits < 0) return false;
+  const excludedNodes = value.excluded_nodes;
+  if (typeof excludedNodes !== "number" || !Number.isInteger(excludedNodes) || excludedNodes < 0) return false;
+  const newnymCooldown = value.newnym_cooldown_remaining_s;
+  if (typeof newnymCooldown !== "number" || !Number.isFinite(newnymCooldown) || newnymCooldown < 0) return false;
+  if (typeof value.clearnet_fallback_enabled !== "boolean") return false;
+  const detail = value.detail;
+  if (detail !== null && typeof detail !== "string") return false;
+  return true;
 }

@@ -1,0 +1,23 @@
+# Rendered at container startup by entrypoint.sh into /tmp/torrc — do not edit directly.
+
+SocksPort 0.0.0.0:${TOR_SOCKS_PORT} IsolateSOCKSAuth
+ControlPort 0.0.0.0:${TOR_CONTROL_PORT}
+HashedControlPassword ${TOR_HASHED_PASSWORD}
+HTTPTunnelPort 0.0.0.0:${TOR_HTTP_TUNNEL_PORT}
+
+DataDirectory /var/lib/tor
+AvoidDiskWrites 1
+Log notice stdout
+
+# Hardening
+CookieAuthentication 0
+DisableDebuggerAttachment 1
+SafeLogging 1
+ProtocolWarnings 0
+
+# Circuit stability
+CircuitBuildTimeout 60
+LearnCircuitBuildTimeout 1
+MaxClientCircuitsPending 100
+NewCircuitPeriod 30
+NumEntryGuards 8

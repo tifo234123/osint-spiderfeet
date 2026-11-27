@@ -132,7 +132,8 @@ def test_system_status_is_ok_when_dependencies_and_worker_are_ok(
     assert body.service == "api"
     assert body.version == "0.1.0"
     assert body.environment == "test"
-    assert set(body.checks) == {"postgres", "redis", "minio", "worker"}
+    assert set(body.checks) == {"postgres", "redis", "minio", "worker", "tor"}
+    assert body.checks["tor"].status == "unconfigured"
     assert [p.provider for p in body.llm.providers] == ["anthropic", "nvidia", "gemini"]
     assert_no_secret_fragments(response.text)
 

@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import threading
 from datetime import datetime
 from typing import Any
 
@@ -8,6 +10,7 @@ import httpx
 import pytest
 from sentinelforge_shared.config import SharedSettings
 from sentinelforge_shared.llm_router import LLMRouter
+from sentinelforge_shared.tor import CircuitManager, TorControlClient
 
 from sentinelforge_worker import tasks
 from sentinelforge_worker.celery_app import UnsafeConfigurationError, app, create_celery_app
@@ -68,7 +71,9 @@ def test_celery_accepts_json_only_and_acks_late() -> None:
 
 def test_tasks_are_registered_under_stable_names() -> None:
     app.loader.import_default_modules()
-    assert {"sentinelforge.ping", "sentinelforge.llm_probe"} <= set(app.tasks)
+    assert {"sentinelforge.ping", "sentinelforge.llm_probe", "sentinelforge.tor_health"} <= set(
+        app.tasks
+    )
 
 
 # ---------------------------------------------------------------- ping
@@ -205,3 +210,140 @@ def test_worker_refuses_placeholder_secrets_in_production() -> None:
         )
     )
     assert safe.conf.task_serializer == "json"
+
+
+# ---------------------------------------------------------------- tor_health
+
+TOR_PASSWORD = "DO-NOT-LEAK-Wr5Jt9Bc2Xn7Lp4F"
+
+
+class FakeControlPort:
+    """Speaks just enough ControlPort for one health check, on its own event loop."""
+
+    def __init__(self, progress: int = 100) -> None:
+        self.progress = progress
+        self.commands: list[str] = []
+
+    async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        while raw := await reader.readline():
+            line = raw.decode().rstrip("\r\n")
+            self.commands.append(line)
+            if line == f'AUTHENTICATE "{TOR_PASSWORD}"' or line == "SIGNAL NEWNYM":
+                writer.write(b"250 OK\r\n")
+            elif line == "GETINFO status/bootstrap-phase":
+                writer.write(
+                    f"250-status/bootstrap-phase=NOTICE BOOTSTRAP PROGRESS={self.progress} "
+                    'TAG=x SUMMARY="Loading"\r\n250 OK\r\n'.encode()
+                )
+            elif line == "GETINFO circuit-status":
+                circuit = b"1 BUILT $" + b"D" * 40 + b"~relay PURPOSE=GENERAL\r\n"
+                writer.write(b"250+circuit-status=\r\n" + circuit + b".\r\n250 OK\r\n")
+            else:
+                writer.write(b"250 closing connection\r\n")
+                break
+            await writer.drain()
+        writer.close()
+
+
+def run_with_control_port(fake: FakeControlPort, body: Any) -> Any:
+    """Runs a Celery task (which calls asyncio.run itself) while a fake ControlPort listens."""
+    ready = threading.Event()
+    stop: list[Any] = []
+    port: list[int] = []
+
+    def serve() -> None:
+        async def main() -> None:
+            server = await asyncio.start_server(fake.handle, "127.0.0.1", 0)
+            port.append(server.sockets[0].getsockname()[1])
+            done = asyncio.Event()
+            stop.append((asyncio.get_running_loop(), done))
+            ready.set()
+            async with server:
+                await done.wait()
+
+        asyncio.run(main())
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    assert ready.wait(5)
+    try:
+        return body(port[0])
+    finally:
+        loop, done = stop[0]
+        loop.call_soon_threadsafe(done.set)
+        thread.join(5)
+
+
+def test_tor_health_reports_unconfigured_without_a_password(
+    eager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_settings(monkeypatch, settings_with())
+    monkeypatch.setattr(tasks, "circuit_manager", lambda: CircuitManager())
+
+    result = tasks.tor_health.delay().get(timeout=5)
+
+    assert {k: result[k] for k in ("enabled", "status", "detail", "socks_port")} == {
+        "enabled": True,
+        "status": "unconfigured",
+        "detail": "TOR_CONTROL_PASSWORD is not set",
+        "socks_port": 9050,
+    }
+    assert datetime.fromisoformat(result["timestamp"]).utcoffset() is not None
+    json.dumps(result)
+
+
+def test_tor_health_queries_the_control_port_and_never_returns_the_password(
+    eager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeControlPort(progress=100)
+    manager = CircuitManager(cooldown_seconds=60)
+    monkeypatch.setattr(tasks, "circuit_manager", lambda: manager)
+
+    def body(port: int) -> Any:
+        settings = settings_with(
+            tor_host="127.0.0.1", tor_control_port=port, tor_control_password=TOR_PASSWORD
+        )
+        use_settings(monkeypatch, settings)
+        asyncio.run(manager.request_newnym(TorControlClient.from_settings(settings)))
+        return tasks.tor_health.delay().get(timeout=10)
+
+    result = run_with_control_port(fake, body)
+
+    assert result["status"] == "ok"
+    assert result["bootstrap_progress"] == 100
+    assert result["active_circuits"] == 1
+    assert 0 < result["newnym_cooldown_remaining_s"] <= 60
+    assert fake.commands.count(f'AUTHENTICATE "{TOR_PASSWORD}"') == 2
+    assert TOR_PASSWORD not in json.dumps(result)
+
+
+def test_tor_health_reports_bootstrapping(eager: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tasks, "circuit_manager", lambda: CircuitManager())
+
+    def body(port: int) -> Any:
+        use_settings(
+            monkeypatch,
+            settings_with(
+                tor_host="127.0.0.1", tor_control_port=port, tor_control_password=TOR_PASSWORD
+            ),
+        )
+        return tasks.tor_health.delay().get(timeout=10)
+
+    result = run_with_control_port(FakeControlPort(progress=60), body)
+
+    assert (result["status"], result["bootstrap_progress"], result["detail"]) == (
+        "bootstrapping",
+        60,
+        "Loading",
+    )
+
+
+def test_circuit_manager_is_built_once_from_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    tasks.circuit_manager.cache_clear()
+    use_settings(monkeypatch, settings_with(tor_max_circuits_per_source=2))
+    try:
+        first = tasks.circuit_manager()
+        assert first is tasks.circuit_manager()
+        assert first.max_circuits_per_source == 2
+    finally:
+        tasks.circuit_manager.cache_clear()

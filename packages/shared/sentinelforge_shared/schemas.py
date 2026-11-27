@@ -241,6 +241,21 @@ class SystemStatusResponse(_WireModel):
     timestamp: datetime
 
 
+class TorHealthStatus(_WireModel):
+    """Bootstrap and circuit state of the Tor service; never a credential."""
+
+    enabled: bool
+    status: Literal["ok", "bootstrapping", "error", "unconfigured"]
+    bootstrap_progress: int = Field(default=0, ge=0, le=100)
+    socks_port: int
+    http_tunnel_port: int
+    active_circuits: int = Field(default=0, ge=0)
+    excluded_nodes: int = Field(default=0, ge=0)
+    newnym_cooldown_remaining_s: float = Field(default=0.0, ge=0)
+    clearnet_fallback_enabled: bool = False
+    detail: str | None = None
+
+
 # ---------------------------------------------------------------- intelligence
 
 
@@ -593,6 +608,7 @@ __all__ = [
     "Severity",
     "SourceType",
     "SystemStatusResponse",
+    "TorHealthStatus",
     "UserRole",
     "WatchType",
     "WatchlistItemSchema",

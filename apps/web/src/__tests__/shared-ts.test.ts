@@ -11,6 +11,7 @@ import {
   SEVERITIES,
   USER_ROLES,
   WATCH_TYPES,
+  TOR_HEALTH_STATUSES,
   isAlertRuleType,
   isAuditLogEntry,
   isBreachEventSummary,
@@ -23,6 +24,8 @@ import {
   isNotificationStatus,
   isSchemaStatusResponse,
   isSeverity,
+  isTorHealthState,
+  isTorHealthStatus,
   isUserRole,
   isWatchType,
   isWatchlistItem,
@@ -409,5 +412,92 @@ describe("enum guards", () => {
     expect(isNetworkTier("tor")).toBe(false);
     expect(isCandidateStatus("quarantined")).toBe(true);
     expect(isCandidateStatus("deleted")).toBe(false);
+  });
+});
+
+describe("Tor health status", () => {
+  it("TOR_HEALTH_STATUSES matches the contract exactly", () => {
+    expect([...TOR_HEALTH_STATUSES]).toEqual(["ok", "bootstrapping", "error", "unconfigured"]);
+  });
+
+  describe("isTorHealthState", () => {
+    it("accepts all valid states", () => {
+      for (const state of TOR_HEALTH_STATUSES) {
+        expect(isTorHealthState(state)).toBe(true);
+      }
+    });
+
+    it("rejects unknown states", () => {
+      expect(isTorHealthState("connected")).toBe(false);
+      expect(isTorHealthState("starting")).toBe(false);
+      expect(isTorHealthState("")).toBe(false);
+      expect(isTorHealthState(null)).toBe(false);
+    });
+  });
+
+  describe("isTorHealthStatus", () => {
+    const valid = {
+      enabled: true,
+      status: "ok" as const,
+      bootstrap_progress: 100,
+      socks_port: 9050,
+      http_tunnel_port: 8080,
+      active_circuits: 3,
+      excluded_nodes: 2,
+      newnym_cooldown_remaining_s: 0,
+      clearnet_fallback_enabled: false,
+      detail: null,
+    };
+
+    it("accepts a valid ok response", () => {
+      expect(isTorHealthStatus(valid)).toBe(true);
+    });
+
+    it("accepts a valid bootstrapping response with progress", () => {
+      expect(isTorHealthStatus({ ...valid, status: "bootstrapping", bootstrap_progress: 45, detail: "connecting to guard" })).toBe(true);
+    });
+
+    it("accepts a valid error response", () => {
+      expect(isTorHealthStatus({ ...valid, status: "error", detail: "guard connection failed" })).toBe(true);
+    });
+
+    it("accepts a valid unconfigured response", () => {
+      expect(isTorHealthStatus({ ...valid, status: "unconfigured", detail: "tor not installed" })).toBe(true);
+    });
+
+    it("accepts a disabled tor (enabled: false)", () => {
+      expect(isTorHealthStatus({ ...valid, enabled: false })).toBe(true);
+    });
+
+    it("rejects bootstrap_progress outside 0..100", () => {
+      expect(isTorHealthStatus({ ...valid, bootstrap_progress: -1 })).toBe(false);
+      expect(isTorHealthStatus({ ...valid, bootstrap_progress: 101 })).toBe(false);
+      expect(isTorHealthStatus({ ...valid, bootstrap_progress: 50.5 })).toBe(false);
+    });
+
+    it("rejects invalid port numbers", () => {
+      expect(isTorHealthStatus({ ...valid, socks_port: -1 })).toBe(false);
+      expect(isTorHealthStatus({ ...valid, socks_port: 65536 })).toBe(false);
+      expect(isTorHealthStatus({ ...valid, http_tunnel_port: 70000 })).toBe(false);
+    });
+
+    it("rejects negative counters", () => {
+      expect(isTorHealthStatus({ ...valid, active_circuits: -1 })).toBe(false);
+      expect(isTorHealthStatus({ ...valid, excluded_nodes: -1 })).toBe(false);
+      expect(isTorHealthStatus({ ...valid, newnym_cooldown_remaining_s: -1 })).toBe(false);
+    });
+
+    it("rejects non-boolean flags", () => {
+      expect(isTorHealthStatus({ ...valid, clearnet_fallback_enabled: "yes" })).toBe(false);
+      expect(isTorHealthStatus({ ...valid, enabled: "true" })).toBe(false);
+    });
+
+    it("rejects non-string detail when present", () => {
+      expect(isTorHealthStatus({ ...valid, detail: 123 })).toBe(false);
+    });
+
+    it("accepts unknown keys (additive wire contract)", () => {
+      expect(isTorHealthStatus({ ...valid, extra_field: "ignored" })).toBe(true);
+    });
   });
 });

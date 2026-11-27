@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -14,12 +15,15 @@ from fastapi.responses import JSONResponse
 from sentinelforge_shared.config import SharedSettings, get_settings
 from sentinelforge_shared.llm_router import LLMRouter
 from sentinelforge_shared.schemas import (
+    DependencyCheck,
     HealthLiveResponse,
     HealthReadyResponse,
     LLMProvidersResponse,
     SchemaStatusResponse,
     SystemStatusResponse,
+    TorHealthStatus,
 )
+from sentinelforge_shared.tor import CircuitManager, check_tor_health
 
 from . import __version__
 from .logging import configure_logging, get_logger
@@ -37,6 +41,7 @@ from .probes import (
 
 PLACEHOLDER_SECRET: Final = "change-me-in-production"  # noqa: S105 - the shipped placeholder
 SERVICE_NAME: Final = "api"
+TOR_CHECK_TIMEOUT_SECONDS: Final = 2.0
 
 log = get_logger(__name__)
 
@@ -114,6 +119,35 @@ def create_app(
     app.state.settings = settings
     app.state.sanitize = sanitize
     app.state.probe_timeout = probe_timeout
+    app.state.circuit_manager = CircuitManager.from_settings(settings)
+
+    async def tor_health_status(request: Request) -> TorHealthStatus:
+        status = await check_tor_health(
+            settings, request.app.state.circuit_manager, timeout_s=TOR_CHECK_TIMEOUT_SECONDS
+        )
+        if status.detail is None:
+            return status
+        return status.model_copy(update={"detail": sanitize(status.detail)})
+
+    async def tor_check(request: Request) -> DependencyCheck:
+        started = time.perf_counter()
+        status = await tor_health_status(request)
+        latency = round(max(0.0, (time.perf_counter() - started) * 1000), 1)
+        if status.status == "unconfigured":
+            return DependencyCheck(status="unconfigured", detail=status.detail)
+        if status.status == "bootstrapping":
+            detail = f"bootstrapping {status.bootstrap_progress}%"
+            if status.detail:
+                detail = sanitize(f"{detail}: {status.detail}")
+            check = DependencyCheck(status="error", latency_ms=latency, detail=detail)
+        elif status.status == "error":
+            check = DependencyCheck(status="error", latency_ms=latency, detail=status.detail)
+        else:
+            return DependencyCheck(status="ok", latency_ms=latency)
+        log.warning(
+            "dependency_check_failed", check="tor", status=check.status, detail=check.detail
+        )
+        return check
 
     install_error_handlers(app)
     app.add_middleware(
@@ -150,10 +184,19 @@ def create_app(
 
     @app.get("/api/v1/system/status", response_model=SystemStatusResponse, tags=["system"])
     async def system_status(request: Request) -> SystemStatusResponse:
-        checks = await run_checks(
+        dependencies = run_checks(
             request.app.state.probes, STATUS_CHECKS, timeout_s=probe_timeout, sanitize=sanitize
         )
-        healthy = all(check.status == "ok" for check in checks.values())
+        if settings.tor_enabled:
+            checks, tor = await asyncio.gather(dependencies, tor_check(request))
+            checks["tor"] = tor
+        else:
+            checks = await dependencies
+        # Tor without a control password is a deployment choice, not an outage.
+        healthy = all(
+            check.status == "ok" or (name == "tor" and check.status == "unconfigured")
+            for name, check in checks.items()
+        )
         return SystemStatusResponse(
             service=SERVICE_NAME,
             version=_version(settings),
@@ -187,6 +230,10 @@ def create_app(
             tables=summary.tables,
             buckets=buckets,
         )
+
+    @app.get("/api/v1/tor/health", response_model=TorHealthStatus, tags=["tor"])
+    async def tor_health(request: Request) -> TorHealthStatus:
+        return await tor_health_status(request)
 
     @app.get("/api/v1/llm/providers", response_model=LLMProvidersResponse, tags=["llm"])
     async def llm_providers() -> LLMProvidersResponse:
