@@ -135,6 +135,32 @@ Start every investigation with `make ps` and `make logs`. To follow one service:
 - `database "sentinelforge" does not exist`: `POSTGRES_DB` changed after first init; same remedy as the password case.
 - Open a shell: `dc exec postgres psql -U sentinelforge -d sentinelforge`.
 - Migration fails on `make migrate`: the api log has the Alembic traceback. Do not edit an applied migration; write a new one.
+- `lock timeout` on `make migrate`: every revision sets `lock_timeout = '5s'` and fails fast when a long query holds a lock. Find it with `SELECT pid, query FROM pg_stat_activity WHERE state <> 'idle'`, let it finish, and rerun.
+
+### 6.2.1 Verifying the schema (Alembic upgrade and downgrade)
+
+The schema is the linear chain `0001`–`0008` in `apps/api/alembic/versions/`; the [PR-02 contract](contracts/pr-02-data-model.md) section 8 lists what each revision creates.
+
+```bash
+make migrate                                   # alembic upgrade head
+dc exec -T api alembic current                 # expect: 0008 (head)
+dc exec -T api alembic heads                   # exactly one line; two heads means two PRs claimed the same number
+dc exec -T api alembic check                   # "No new upgrade operations detected"
+curl -s localhost:8000/api/v1/system/schema | jq   # alembic_revision, per-table row counts, buckets
+```
+
+The Overview page of the web UI shows the same data in its **Data model & evidence storage** panel: the applied revision, which of the 14 tables exist with their row counts, and the buckets the api reports. "not migrated" there means `alembic_version` is empty — run `make migrate`. "partially migrated" names the missing tables. "unavailable" with HTTP 404 means the api image predates the schema endpoint; rebuild api and web from the same commit.
+
+To prove a downgrade works, use a **throwaway** database, never a deployment with data:
+
+```bash
+dc exec -T api alembic downgrade -1            # one step back; repeat per revision
+dc exec -T api alembic upgrade head
+dc exec -T api alembic -x allow_data_loss=true downgrade base   # full round trip, empty DB only
+dc exec -T api alembic upgrade head
+```
+
+Every downgrade of `0002`–`0007` refuses to run while its tables hold a row unless Alembic is invoked with `-x allow_data_loss=true`. That flag deletes evidence and audit history: take the `pg_dump` backup of section 7 first and use it only when the rollback decision has been made. After a full downgrade `pg_trgm` stays installed; that is expected.
 
 ### 6.3 Redis
 
@@ -144,7 +170,19 @@ Start every investigation with `make ps` and `make logs`. To follow one service:
 
 ### 6.4 MinIO
 
-- `checks.minio.detail` with `does not exist`: the evidence bucket is missing. The api creates it at startup; restart the api (`dc restart api`) and read its log for the creation error.
+The stack uses four buckets. The api creates every missing one at startup; names are overridable in `.env`.
+
+| Bucket (default) | Env var | Object lock | Holds |
+|---|---|---|---|
+| `sentinelforge-evidence` | `MINIO_BUCKET_EVIDENCE` | on | captured bytes (`raw`) and normalized, redacted `text.txt` per document |
+| `sentinelforge-warc` | `MINIO_BUCKET_WARC` | on | one gzipped WARC/1.1 capture per document |
+| `sentinelforge-screenshots` | `MINIO_BUCKET_SCREENSHOTS` | on | full-page PNG render per document |
+| `sentinelforge-reports` | `MINIO_BUCKET_REPORTS` | off | rendered PDF reports and their manifests |
+
+Every key starts with `tenants/<tenant_id>/`. No bucket has an anonymous policy; the web reads objects only through short-lived presigned URLs issued by the api. `checks.minio` is `ok` only when all four buckets exist and the three locked ones report an object-lock configuration; the Overview page lists the buckets the api sees.
+
+- `checks.minio.detail` names a bucket as missing: the api creates all four at startup; restart the api (`dc restart api`) and read its log for the creation error.
+- `checks.minio.detail` says an evidence bucket has no object-lock configuration: MinIO cannot enable object lock on an existing bucket. On an upgrade from PR-01 this is the `sentinelforge-evidence` bucket, which PR-01 created without lock and never wrote to. Run `make down`, start only MinIO (`dc up -d minio`), delete the empty bucket in the console on :9001, then `make up`; the api recreates it with lock. Never delete a bucket that holds objects.
 - `InvalidAccessKeyId` / `SignatureDoesNotMatch`: `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` changed after the volume was initialized. Restore the old values, or wipe (`dc down -v`, **destroys evidence**).
 - `MINIO_ENDPOINT` must be `minio:9000` inside compose (no scheme), `localhost:9000` from the host; `MINIO_SECURE=false` locally.
 - Inspect: `dc exec minio curl -sf http://127.0.0.1:9000/minio/health/live`, or use the console on :9001.

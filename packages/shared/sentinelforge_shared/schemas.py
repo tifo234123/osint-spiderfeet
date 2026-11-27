@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import ipaddress
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 from typing import Any, Final, Literal, Self
 
@@ -46,6 +47,138 @@ class Effort(StrEnum):
     HIGH = "high"
 
 
+class SourceType(StrEnum):
+    """Mirrors ``$defs.SourceType`` in schemas/source_registry.schema.json."""
+
+    PASTE_SITE = "paste_site"
+    BREACH_FORUM = "breach_forum"
+    LEAK_FORUM = "leak_forum"
+    MARKET_LISTING = "market_listing"
+    TELEGRAM_CHANNEL = "telegram_channel"
+    HIBP_FEED = "hibp_feed"
+    LOCAL_CORPUS = "local_corpus"
+
+
+class NetworkTier(StrEnum):
+    CLEARNET = "clearnet"
+    TOR_ONION = "tor_onion"
+    TELEGRAM_MTPROTO = "telegram_mtproto"
+    LOCAL = "local"
+
+
+class CandidateStatus(StrEnum):
+    DISCOVERED = "discovered"
+    PENDING_REVIEW = "pending_review"
+    APPROVED = "approved"
+    REJECTED = "rejected"
+    QUARANTINED = "quarantined"
+
+
+class EntityType(StrEnum):
+    EMAIL = "email"
+    DOMAIN = "domain"
+    USERNAME = "username"
+    PHONE = "phone"
+    IP = "ip"
+    HASH = "hash"
+    KEYWORD = "keyword"
+
+
+class FindingType(StrEnum):
+    BREACH_EXPOSURE = "breach_exposure"
+    DARKWEB_MENTION = "darkweb_mention"
+    PASTE_LEAK = "paste_leak"
+    STEALER_LOG = "stealer_log"
+
+
+class Severity(StrEnum):
+    """Declared in ascending order; ``rank`` compares by that order, not alphabetically."""
+
+    INFO = "info"
+    LOW = "low"
+    MEDIUM = "medium"
+    HIGH = "high"
+    CRITICAL = "critical"
+
+    @property
+    def rank(self) -> int:
+        return list(Severity).index(self)
+
+
+class FindingStatus(StrEnum):
+    OPEN = "open"
+    TRIAGED = "triaged"
+    RESOLVED = "resolved"
+    FALSE_POSITIVE = "false_positive"
+
+
+class WatchType(StrEnum):
+    DOMAIN = "domain"
+    EMAIL = "email"
+    KEYWORD = "keyword"
+    IP = "ip"
+
+
+class AlertRuleType(StrEnum):
+    KEYWORD = "keyword"
+    SOURCE = "source"
+    RISK_THRESHOLD = "risk_threshold"
+    NEW_FINDING = "new_finding"
+
+
+class NotificationChannel(StrEnum):
+    EMAIL = "email"
+    WEBHOOK = "webhook"
+    SLACK = "slack"
+    TEAMS = "teams"
+
+
+class NotificationStatus(StrEnum):
+    PENDING = "pending"
+    SENT = "sent"
+    FAILED = "failed"
+    SUPPRESSED = "suppressed"
+
+
+class CrawlJobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+    @property
+    def is_terminal(self) -> bool:
+        return self in {CrawlJobStatus.SUCCEEDED, CrawlJobStatus.FAILED, CrawlJobStatus.CANCELLED}
+
+
+class UserRole(StrEnum):
+    ADMIN = "admin"
+    ANALYST = "analyst"
+    VIEWER = "viewer"
+
+
+class AuditActorType(StrEnum):
+    USER = "user"
+    SYSTEM = "system"
+    AGENT = "agent"
+
+
+class LLMRunStatus(StrEnum):
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    BUDGET_EXCEEDED = "budget_exceeded"
+
+
+class BreachSourceProvider(StrEnum):
+    HIBP = "hibp"
+    XPOSEDORNOT = "xposedornot"
+    LEAKCHECK = "leakcheck"
+    HUDSONROCK = "hudsonrock"
+    LOCAL_CORPUS = "local_corpus"
+    DARKWEB = "darkweb"
+
+
 # ---------------------------------------------------------------- health and status
 
 
@@ -78,6 +211,24 @@ class LLMProvidersResponse(_WireModel):
     fallback_chain: list[str]
     monthly_cost_cap_usd: float = Field(ge=0)
     providers: list[ProviderSummary]
+
+
+class SchemaStatusResponse(_WireModel):
+    """Row counts per table and the applied migration; never a row's content."""
+
+    alembic_revision: str | None = Field(default=None, min_length=1)
+    tables: dict[str, int]
+    buckets: list[str]
+
+    @field_validator("tables")
+    @classmethod
+    def _check_non_negative_counts(cls, value: dict[str, int]) -> dict[str, int]:
+        for table, count in value.items():
+            if not table.strip():
+                raise ValueError("table names must not be blank")
+            if count < 0:
+                raise ValueError(f"table count for {table!r} must be >= 0")
+        return value
 
 
 class SystemStatusResponse(_WireModel):
@@ -139,6 +290,101 @@ class BreachFindingRecord(_WireModel):
         if len(set(value)) != len(value):
             raise ValueError("data_classes must not contain duplicates")
         return value
+
+
+# ---------------------------------------------------------------- domain records
+
+
+class BreachEventSummary(_WireModel):
+    id: str = Field(min_length=1)
+    source_provider: BreachSourceProvider
+    external_key: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    domain: str | None = None
+    breach_date: date | None = None
+    added_date: AwareDatetime
+    pwn_count: int = Field(default=0, ge=0)
+    data_classes: list[str] = Field(default_factory=list)
+    is_verified: bool = False
+    is_sensitive: bool = False
+    raw_document_id: str | None = None
+
+    @field_validator("domain")
+    @classmethod
+    def _normalize_domain(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        # HIBP reports a breach with no associated site as an empty domain
+        return value.strip().lower() or None
+
+    @field_validator("data_classes")
+    @classmethod
+    def _check_data_classes(cls, value: list[str]) -> list[str]:
+        if any(not item.strip() for item in value):
+            raise ValueError("data_classes must not contain blank entries")
+        if len(set(value)) != len(value):
+            raise ValueError("data_classes must not contain duplicates")
+        return value
+
+
+class WatchlistItemSchema(_WireModel):
+    id: str = Field(min_length=1)
+    watch_type: WatchType
+    value: str = Field(min_length=1, max_length=320)
+    normalized_value: str | None = Field(default=None, min_length=1, max_length=320)
+    description: str | None = Field(default=None, max_length=500)
+    enabled: bool = True
+    created_by: str | None = None
+    created_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _normalize_value(self) -> Self:
+        raw = self.value.strip()
+        if not raw:
+            raise ValueError("value must not be blank")
+        if self.watch_type in {WatchType.EMAIL, WatchType.DOMAIN}:
+            norm = raw.lower()
+            if any(ch.isspace() for ch in norm):
+                raise ValueError("value must not contain whitespace")
+            if "." not in norm.rsplit("@", 1)[-1]:
+                raise ValueError("value must name a domain")
+            if self.watch_type is WatchType.EMAIL and norm.count("@") != 1:
+                raise ValueError("an email value must contain exactly one @")
+            if self.watch_type is WatchType.DOMAIN and "@" in norm:
+                raise ValueError("a domain value must not contain @")
+        elif self.watch_type is WatchType.IP:
+            try:
+                norm = ipaddress.ip_address(raw).compressed
+            except ValueError as exc:
+                raise ValueError("an ip value must be an IPv4 or IPv6 address") from exc
+        else:
+            norm = raw.lower()
+        if self.normalized_value is not None and self.normalized_value != norm:
+            raise ValueError("normalized_value must match normalized form of value")
+        object.__setattr__(self, "value", raw)
+        object.__setattr__(self, "normalized_value", norm)
+        return self
+
+
+class AuditLogEntrySchema(_WireModel):
+    id: str = Field(min_length=1)
+    actor_user_id: str | None = None
+    actor_type: AuditActorType = AuditActorType.SYSTEM
+    action: str = Field(min_length=3, max_length=100, pattern=r"^[a-z0-9_]+\.[a-z0-9_]+$")
+    resource_type: str = Field(min_length=1, max_length=100)
+    resource_id: str = Field(min_length=1, max_length=200)
+    details_json: dict[str, Any] = Field(default_factory=dict)
+    request_id: str | None = None
+    created_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _check_actor_consistency(self) -> Self:
+        if self.actor_type is AuditActorType.USER and not self.actor_user_id:
+            raise ValueError("actor_user_id is required when actor_type is 'user'")
+        if self.actor_type is not AuditActorType.USER and self.actor_user_id is not None:
+            raise ValueError("actor_user_id must be null unless actor_type is 'user'")
+        return self
 
 
 # ---------------------------------------------------------------- LLM contract
@@ -241,23 +487,114 @@ class LLMResponse(_WireModel):
     fallback_depth: int = Field(ge=0)
 
 
+class LLMRunRecordSchema(_WireModel):
+    """One routed LLM call as persisted for cost and audit; it never carries prompt text."""
+
+    id: str = Field(min_length=1)
+    role: Role
+    task_type: LLMTaskType
+    provider: LLMProvider
+    model: str = Field(min_length=1)
+    effort: Effort
+    prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    response_sha256: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    prompt_tokens: int = Field(default=0, ge=0)
+    completion_tokens: int = Field(default=0, ge=0)
+    estimated_cost_usd: float = Field(default=0.0, ge=0)
+    latency_ms: float = Field(default=0.0, ge=0)
+    attempts: int = Field(default=1, ge=0)
+    fallback_depth: int = Field(default=0, ge=0)
+    status: LLMRunStatus
+    error_detail: str | None = None
+    created_at: AwareDatetime
+
+    @model_validator(mode="after")
+    def _check_outcome(self) -> Self:
+        if self.status is LLMRunStatus.SUCCEEDED:
+            if self.error_detail is not None:
+                raise ValueError("a succeeded run must not carry an error_detail")
+            if self.attempts < 1:
+                raise ValueError("a succeeded run must have attempts >= 1")
+            if self.response_sha256 is None:
+                raise ValueError("a succeeded run must carry response_sha256")
+        else:
+            if not (self.error_detail and self.error_detail.strip()):
+                raise ValueError("a failed or budget_exceeded run must carry error_detail")
+            if self.status is LLMRunStatus.FAILED and self.attempts < 1:
+                raise ValueError("a failed run must have attempts >= 1")
+            if self.status is LLMRunStatus.BUDGET_EXCEEDED and self.attempts != 0:
+                raise ValueError("a budget_exceeded run must have attempts == 0")
+        return self
+
+    @classmethod
+    def from_response(
+        cls,
+        *,
+        record_id: str,
+        task_type: LLMTaskType,
+        response: LLMResponse,
+        response_sha256: str,
+        created_at: datetime,
+    ) -> LLMRunRecordSchema:
+        return cls(
+            id=record_id,
+            task_type=task_type,
+            role=response.role,
+            provider=LLMProvider(response.provider),
+            model=response.model,
+            effort=response.effort,
+            prompt_sha256=response.prompt_sha256,
+            response_sha256=response_sha256,
+            prompt_tokens=response.prompt_tokens,
+            completion_tokens=response.completion_tokens,
+            estimated_cost_usd=response.estimated_cost_usd,
+            latency_ms=response.latency_ms,
+            attempts=response.attempts,
+            fallback_depth=response.fallback_depth,
+            status=LLMRunStatus.SUCCEEDED,
+            error_detail=None,
+            created_at=created_at,
+        )
+
+
 __all__ = [
     "DETERMINISTIC_SEED",
+    "AlertRuleType",
+    "AuditActorType",
+    "AuditLogEntrySchema",
+    "BreachEventSummary",
     "BreachFindingRecord",
+    "BreachSourceProvider",
+    "CandidateStatus",
     "ChatMessage",
+    "CrawlJobStatus",
     "DependencyCheck",
     "Effort",
+    "EntityType",
     "EvidenceSpan",
+    "FindingStatus",
+    "FindingType",
     "HealthLiveResponse",
     "HealthReadyResponse",
     "LLMProvider",
     "LLMProvidersResponse",
     "LLMRequest",
     "LLMResponse",
+    "LLMRunRecordSchema",
+    "LLMRunStatus",
     "LLMTaskType",
+    "NetworkTier",
+    "NotificationChannel",
+    "NotificationStatus",
     "ProviderSummary",
     "Role",
     "SamplingPolicy",
+    "SchemaStatusResponse",
+    "Severity",
+    "SourceType",
     "SystemStatusResponse",
+    "UserRole",
+    "WatchType",
+    "WatchlistItemSchema",
     "sampling_policy",
 ]

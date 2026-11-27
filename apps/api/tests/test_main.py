@@ -25,6 +25,7 @@ from sentinelforge_shared.schemas import (
 )
 
 from sentinelforge_api.main import UnsafeConfigurationError, check_production_safety, create_app
+from sentinelforge_api.probes import ProbeNotConfiguredError
 
 SECRETS = (ANTHROPIC_KEY, NVIDIA_KEY, GEMINI_KEY, POSTGRES_PASSWORD, MINIO_PASSWORD)
 
@@ -279,16 +280,33 @@ def test_cors_preflight_carries_the_request_id(make_client: ClientFactory) -> No
 # ---------------------------------------------------------------- lifespan
 
 
-def test_startup_ensures_the_evidence_bucket_and_shutdown_closes_probes() -> None:
+def test_startup_ensures_every_bucket_and_shutdown_closes_probes(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
     probes = FakeProbes()
     with TestClient(create_app(build_settings(), probes=probes)):
-        assert probes.calls == ["ensure_evidence_bucket"]
+        assert probes.calls == ["ensure_buckets"]
     assert probes.closed is True
+
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line[:1] == "{"]
+    ready = [
+        (e["bucket"], e["created"], e["object_lock"])
+        for e in events
+        if e["event"] == "bucket_ready"
+    ]
+    assert ready == [
+        ("sentinelforge-evidence", True, True),
+        ("sentinelforge-warc", False, True),
+        ("sentinelforge-screenshots", False, False),
+        ("sentinelforge-reports", False, None),
+    ]
+    unlocked = [e["bucket"] for e in events if e["event"] == "bucket_without_object_lock"]
+    assert unlocked == ["sentinelforge-screenshots"]
 
 
 def test_startup_continues_when_minio_is_unavailable(capsys: pytest.CaptureFixture[str]) -> None:
     probes = FakeProbes(
-        ensure_evidence_bucket=ConnectionError(f"http://sentinelforge:{MINIO_PASSWORD}@minio:9000"),
+        ensure_buckets=ConnectionError(f"http://sentinelforge:{MINIO_PASSWORD}@minio:9000"),
         minio=ConnectionError("still down"),
     )
     with TestClient(create_app(build_settings(), probes=probes)) as client:
@@ -298,15 +316,68 @@ def test_startup_continues_when_minio_is_unavailable(capsys: pytest.CaptureFixtu
     assert response.json()["checks"]["minio"]["status"] == "error"
     logged = capsys.readouterr().out
     events = [json.loads(line) for line in logged.splitlines() if line.startswith("{")]
-    warning = next(e for e in events if e["event"] == "evidence_bucket_unavailable")
+    warning = next(e for e in events if e["event"] == "buckets_unavailable")
     assert warning["level"] == "warning"
+    assert warning["buckets"] == [
+        "sentinelforge-evidence",
+        "sentinelforge-warc",
+        "sentinelforge-screenshots",
+        "sentinelforge-reports",
+    ]
     assert MINIO_PASSWORD not in logged
 
 
 def test_startup_tolerates_a_hanging_minio() -> None:
-    probes = FakeProbes(ensure_evidence_bucket=HANG)
-    with TestClient(create_app(build_settings(), probes=probes, probe_timeout=0.1)) as client:
+    probes = FakeProbes(ensure_buckets=HANG)
+    with TestClient(create_app(build_settings(), probes=probes, probe_timeout=0.05)) as client:
         assert client.get("/health/live").status_code == 200
+
+
+# ---------------------------------------------------------------- schema status
+
+
+def test_schema_status_reports_revision_counts_and_buckets(make_client: ClientFactory) -> None:
+    response = make_client().get("/api/v1/system/schema")
+    assert response.status_code == 200
+    assert response.json() == {
+        "alembic_revision": "0008",
+        "tables": {"findings": 5, "users": 0},
+        "buckets": [
+            "sentinelforge-evidence",
+            "sentinelforge-warc",
+            "sentinelforge-screenshots",
+            "sentinelforge-reports",
+        ],
+    }
+
+
+def test_schema_status_lists_no_buckets_when_minio_is_down(make_client: ClientFactory) -> None:
+    probes = FakeProbes(existing_buckets=ConnectionError("minio down"))
+    body = make_client(probes=probes).get("/api/v1/system/schema").json()
+    assert body["buckets"] == []
+    assert body["alembic_revision"] == "0008"
+
+
+@pytest.mark.parametrize(
+    ("outcome", "message"),
+    [
+        (
+            ConnectionError(f"postgresql://sf:{POSTGRES_PASSWORD}@db/sf refused"),
+            "database unavailable",
+        ),
+        (ProbeNotConfiguredError("DATABASE_URL is not set"), "DATABASE_URL is not set"),
+        (HANG, "database unavailable"),
+    ],
+)
+def test_schema_status_is_503_with_the_envelope_when_postgres_fails(
+    make_client: ClientFactory, outcome: object, message: str
+) -> None:
+    client = make_client(probes=FakeProbes(schema_summary=outcome), probe_timeout=0.05)
+    response = client.get("/api/v1/system/schema")
+    assert response.status_code == 503
+    error = response.json()["error"]
+    assert error["message"] == message
+    assert POSTGRES_PASSWORD not in response.text
 
 
 @pytest.mark.parametrize(

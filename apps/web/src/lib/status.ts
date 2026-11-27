@@ -15,10 +15,12 @@ export interface UpstreamFailure {
   http_status?: number;
 }
 
-/** Body of `GET /api/status`, the web's same-origin proxy of `/api/v1/system/status`. */
-export type StatusEnvelope =
-  | { ok: true; data: SystemStatusResponse; fetched_at: string }
+export type UpstreamEnvelope<T> =
+  | { ok: true; data: T; fetched_at: string }
   | { ok: false; error: UpstreamFailure; fetched_at: string };
+
+/** Body of `GET /api/status`, the web's same-origin proxy of `/api/v1/system/status`. */
+export type StatusEnvelope = UpstreamEnvelope<SystemStatusResponse>;
 
 export type StackState = "operational" | "degraded" | "unreachable";
 

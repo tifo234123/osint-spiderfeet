@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { SystemStatusResponse } from "@sentinelforge/shared-ts";
+import type { SchemaStatusResponse, SystemStatusResponse } from "@sentinelforge/shared-ts";
 import {
   buildProviderMatrix,
   deriveStackState,
@@ -10,11 +10,35 @@ import {
   stackTone,
   summarizeChecks,
   type StatusEnvelope,
+  type UpstreamEnvelope,
   type UpstreamFailure,
 } from "@/lib/status";
+import type { SchemaEnvelope } from "@/lib/schema";
+import { DataModelPanel } from "./data-model-panel";
 import { Panel, SignalDot, SignalPill } from "./signal";
 
 const AUTO_REFRESH_MS = 15_000;
+
+// Each proxy is loaded on its own so a failing schema probe never hides the status panels.
+async function loadEnvelope<T>(
+  url: string,
+  signal: AbortSignal,
+): Promise<UpstreamEnvelope<T> | null> {
+  try {
+    const response = await fetch(url, { cache: "no-store", signal });
+    return (await response.json()) as UpstreamEnvelope<T>;
+  } catch (error) {
+    if (signal.aborted) return null;
+    return {
+      ok: false,
+      error: {
+        kind: "unreachable",
+        message: error instanceof Error ? `web proxy failed: ${error.name}` : "web proxy failed",
+      },
+      fetched_at: new Date().toISOString(),
+    };
+  }
+}
 
 const STATE_LABEL = {
   operational: "operational",
@@ -24,6 +48,7 @@ const STATE_LABEL = {
 
 export function StatusDashboard() {
   const [envelope, setEnvelope] = useState<StatusEnvelope | null>(null);
+  const [schema, setSchema] = useState<SchemaEnvelope | null>(null);
   const [loading, setLoading] = useState(false);
   const [auto, setAuto] = useState(true);
   const [now, setNow] = useState(() => new Date());
@@ -35,18 +60,13 @@ export function StatusDashboard() {
     inFlight.current = controller;
     setLoading(true);
     try {
-      const response = await fetch("/api/status", { cache: "no-store", signal: controller.signal });
-      setEnvelope((await response.json()) as StatusEnvelope);
-    } catch (error) {
+      const [status, schemaStatus] = await Promise.all([
+        loadEnvelope<SystemStatusResponse>("/api/status", controller.signal),
+        loadEnvelope<SchemaStatusResponse>("/api/schema", controller.signal),
+      ]);
       if (controller.signal.aborted) return;
-      setEnvelope({
-        ok: false,
-        error: {
-          kind: "unreachable",
-          message: error instanceof Error ? `web proxy failed: ${error.name}` : "web proxy failed",
-        },
-        fetched_at: new Date().toISOString(),
-      });
+      if (status) setEnvelope(status);
+      if (schemaStatus) setSchema(schemaStatus);
     } finally {
       if (inFlight.current === controller) {
         inFlight.current = null;
@@ -124,6 +144,8 @@ export function StatusDashboard() {
       ) : envelope === null ? (
         <SkeletonGrid />
       ) : null}
+
+      <DataModelPanel envelope={schema} />
     </div>
   );
 }

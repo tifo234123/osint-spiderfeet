@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from sentinelforge_shared.config import SharedSettings
 
 from sentinelforge_api.main import create_app
+from sentinelforge_api.probes import BucketState, SchemaSummary
 
 # Random-looking with DO-NOT-LEAK marker so gitleaks allowlists them while still
 # verifying no four-character run leaks into API responses or logs.
@@ -67,11 +68,20 @@ class FakeProbes:
             "redis": None,
             "minio": None,
             "worker": None,
-            "ensure_evidence_bucket": None,
+            "ensure_buckets": None,
+            "existing_buckets": None,
+            "schema_summary": None,
         }
         self.outcomes.update(outcomes)
         self.calls: list[str] = []
         self.closed = False
+        self.bucket_states = [
+            BucketState("sentinelforge-evidence", created=True, object_lock=True),
+            BucketState("sentinelforge-warc", created=False, object_lock=True),
+            BucketState("sentinelforge-screenshots", created=False, object_lock=False),
+            BucketState("sentinelforge-reports", created=False, object_lock=None),
+        ]
+        self.summary = SchemaSummary(alembic_revision="0008", tables={"findings": 5, "users": 0})
 
     async def _run(self, name: str) -> None:
         self.calls.append(name)
@@ -93,9 +103,17 @@ class FakeProbes:
     async def worker(self, timeout_s: float) -> None:
         await self._run("worker")
 
-    async def ensure_evidence_bucket(self) -> bool:
-        await self._run("ensure_evidence_bucket")
-        return True
+    async def ensure_buckets(self) -> list[BucketState]:
+        await self._run("ensure_buckets")
+        return list(self.bucket_states)
+
+    async def existing_buckets(self) -> list[str]:
+        await self._run("existing_buckets")
+        return [state.name for state in self.bucket_states]
+
+    async def schema_summary(self) -> SchemaSummary:
+        await self._run("schema_summary")
+        return self.summary
 
     async def aclose(self) -> None:
         self.closed = True

@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from typing import Final
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sentinelforge_shared.config import SharedSettings, get_settings
@@ -17,6 +17,7 @@ from sentinelforge_shared.schemas import (
     HealthLiveResponse,
     HealthReadyResponse,
     LLMProvidersResponse,
+    SchemaStatusResponse,
     SystemStatusResponse,
 )
 
@@ -29,6 +30,7 @@ from .probes import (
     STATUS_CHECKS,
     DependencyProbes,
     ErrorSanitizer,
+    ProbeNotConfiguredError,
     ProbeSet,
     run_checks,
 )
@@ -87,7 +89,7 @@ def create_app(
         active = probes if probes is not None else DependencyProbes(settings, timeout=probe_timeout)
         app.state.probes = active
         app.state.started_at = datetime.now(UTC)
-        await _ensure_evidence_bucket(active, settings, sanitize, probe_timeout)
+        await _ensure_buckets(active, settings, sanitize, probe_timeout)
         router = LLMRouter(settings=settings)
         app.state.llm_router = router
         log.info(
@@ -162,6 +164,30 @@ def create_app(
             timestamp=datetime.now(UTC),
         )
 
+    @app.get("/api/v1/system/schema", response_model=SchemaStatusResponse, tags=["system"])
+    async def system_schema(request: Request) -> SchemaStatusResponse:
+        """Applied revision and row count per table; no row content ever leaves here."""
+        active: ProbeSet = request.app.state.probes
+        try:
+            summary = await asyncio.wait_for(active.schema_summary(), timeout=probe_timeout)
+        except ProbeNotConfiguredError as exc:
+            raise HTTPException(status_code=503, detail=sanitize(str(exc))) from exc
+        except Exception as exc:
+            detail = f"timeout after {probe_timeout}s" if isinstance(exc, TimeoutError) else None
+            log.warning("schema_status_failed", detail=detail or sanitize.describe(exc))
+            raise HTTPException(status_code=503, detail="database unavailable") from exc
+        try:
+            buckets = await asyncio.wait_for(active.existing_buckets(), timeout=probe_timeout)
+        except Exception as exc:
+            # Bucket listing is informative here; /health/ready is where MinIO errors surface.
+            log.warning("schema_buckets_unavailable", detail=sanitize.describe(exc))
+            buckets = []
+        return SchemaStatusResponse(
+            alembic_revision=summary.alembic_revision,
+            tables=summary.tables,
+            buckets=buckets,
+        )
+
     @app.get("/api/v1/llm/providers", response_model=LLMProvidersResponse, tags=["llm"])
     async def llm_providers() -> LLMProvidersResponse:
         return settings.llm_providers_response()
@@ -169,21 +195,28 @@ def create_app(
     return app
 
 
-async def _ensure_evidence_bucket(
+async def _ensure_buckets(
     probes: ProbeSet, settings: SharedSettings, sanitize: ErrorSanitizer, timeout_s: float
 ) -> None:
     """Startup continues on failure: ``/health/ready`` then reports the MinIO error."""
+    # Up to four buckets, each a few round trips.
+    budget = timeout_s * max(1, len(settings.minio_buckets))
     try:
-        created = await asyncio.wait_for(probes.ensure_evidence_bucket(), timeout=timeout_s)
+        states = await asyncio.wait_for(probes.ensure_buckets(), timeout=budget)
     except Exception as exc:
-        detail = f"timeout after {timeout_s}s" if isinstance(exc, TimeoutError) else None
+        detail = f"timeout after {budget}s" if isinstance(exc, TimeoutError) else None
         log.warning(
-            "evidence_bucket_unavailable",
-            bucket=settings.minio_bucket_evidence,
+            "buckets_unavailable",
+            buckets=list(settings.minio_buckets),
             detail=detail or sanitize.describe(exc),
         )
         return
-    log.info("evidence_bucket_ready", bucket=settings.minio_bucket_evidence, created=created)
+    for state in states:
+        log.info(
+            "bucket_ready", bucket=state.name, created=state.created, object_lock=state.object_lock
+        )
+        if state.object_lock is False:
+            log.warning("bucket_without_object_lock", bucket=state.name)
 
 
 app = create_app()

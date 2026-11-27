@@ -1,5 +1,6 @@
-import { isSystemStatusResponse } from "@sentinelforge/shared-ts";
-import type { StatusEnvelope, UpstreamFailure } from "./status";
+import { isSchemaStatusResponse, isSystemStatusResponse } from "@sentinelforge/shared-ts";
+import type { SchemaEnvelope } from "./schema";
+import type { StatusEnvelope, UpstreamEnvelope, UpstreamFailure } from "./status";
 
 export const DEFAULT_API_INTERNAL_URL = "http://127.0.0.1:8000";
 // The api's own probe budget is ~2.5 s; 5 s leaves room for a cold container without
@@ -17,13 +18,21 @@ export function resolveApiBaseUrl(env: Record<string, string | undefined>): stri
   }
 }
 
-export async function fetchSystemStatus(
+interface UpstreamEndpoint<T> {
+  path: string;
+  label: string;
+  model: string;
+  guard: (value: unknown) => value is T;
+}
+
+async function fetchUpstream<T>(
+  endpoint: UpstreamEndpoint<T>,
   baseUrl: string | null,
-  fetchImpl: typeof fetch = fetch,
-  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
-): Promise<StatusEnvelope> {
+  fetchImpl: typeof fetch,
+  timeoutMs: number,
+): Promise<UpstreamEnvelope<T>> {
   const fetchedAt = () => new Date().toISOString();
-  const fail = (error: UpstreamFailure): StatusEnvelope => ({
+  const fail = (error: UpstreamFailure): UpstreamEnvelope<T> => ({
     ok: false,
     error,
     fetched_at: fetchedAt(),
@@ -35,7 +44,7 @@ export async function fetchSystemStatus(
 
   let response: Response;
   try {
-    response = await fetchImpl(`${baseUrl}/api/v1/system/status`, {
+    response = await fetchImpl(`${baseUrl}${endpoint.path}`, {
       cache: "no-store",
       headers: { accept: "application/json" },
       signal: AbortSignal.timeout(timeoutMs),
@@ -52,7 +61,7 @@ export async function fetchSystemStatus(
   if (!response.ok) {
     return fail({
       kind: "http",
-      message: `status endpoint returned HTTP ${response.status}`,
+      message: `${endpoint.label} endpoint returned HTTP ${response.status}`,
       http_status: response.status,
     });
   }
@@ -64,8 +73,44 @@ export async function fetchSystemStatus(
     return fail({ kind: "invalid", message: "response body is not JSON" });
   }
 
-  if (!isSystemStatusResponse(body)) {
-    return fail({ kind: "invalid", message: "response does not match SystemStatusResponse" });
+  if (!endpoint.guard(body)) {
+    return fail({ kind: "invalid", message: `response does not match ${endpoint.model}` });
   }
   return { ok: true, data: body, fetched_at: fetchedAt() };
+}
+
+export function fetchSystemStatus(
+  baseUrl: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<StatusEnvelope> {
+  return fetchUpstream(
+    {
+      path: "/api/v1/system/status",
+      label: "status",
+      model: "SystemStatusResponse",
+      guard: isSystemStatusResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+  );
+}
+
+export function fetchSchemaStatus(
+  baseUrl: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<SchemaEnvelope> {
+  return fetchUpstream(
+    {
+      path: "/api/v1/system/schema",
+      label: "schema",
+      model: "SchemaStatusResponse",
+      guard: isSchemaStatusResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+  );
 }

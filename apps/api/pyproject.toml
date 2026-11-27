@@ -48,6 +48,8 @@ known-third-party = ["alembic"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101", "S105", "S106"]
+# The revisions carry the contract's DDL verbatim; reflowing it would break the diff against it.
+"alembic/versions/**" = ["E501"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

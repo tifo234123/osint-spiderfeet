@@ -80,6 +80,9 @@ class SharedSettings(BaseSettings):
     minio_endpoint: str = ""
     minio_secure: bool = False
     minio_bucket_evidence: str = "sentinelforge-evidence"
+    minio_bucket_warc: str = "sentinelforge-warc"
+    minio_bucket_screenshots: str = "sentinelforge-screenshots"
+    minio_bucket_reports: str = "sentinelforge-reports"
 
     # LLM provider credentials
     anthropic_api_key: SecretStr | None = None
@@ -191,6 +194,15 @@ class SharedSettings(BaseSettings):
     @property
     def fallback_chain(self) -> list[LLMProvider]:
         return [LLMProvider(p) for p in self.llm_fallback_chain.split(",") if p]
+
+    @property
+    def minio_buckets(self) -> tuple[str, ...]:
+        return (
+            self.minio_bucket_evidence,
+            self.minio_bucket_warc,
+            self.minio_bucket_screenshots,
+            self.minio_bucket_reports,
+        )
 
     @property
     def cors_origin_list(self) -> list[str]:

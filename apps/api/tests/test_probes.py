@@ -7,6 +7,8 @@ import pytest
 from conftest import MINIO_PASSWORD, POSTGRES_PASSWORD, FakeProbes, build_settings
 
 from sentinelforge_api.probes import (
+    BucketMissingError,
+    BucketObjectLockError,
     DependencyProbes,
     ErrorSanitizer,
     ProbeNotConfiguredError,
@@ -153,3 +155,146 @@ async def test_real_postgres_probe_never_leaks_the_password_on_failure() -> None
 )
 def test_asyncpg_dsn_strips_the_driver_suffix(url: str, expected: str) -> None:
     assert asyncpg_dsn(url) == expected
+
+
+# ---------------------------------------------------------------- buckets
+
+
+class FakeBucket:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+
+class FakeMinio:
+    """``lock_error`` is the S3 code returned when a bucket is created with object lock."""
+
+    def __init__(self, existing: dict[str, bool] | None = None, lock_error: str | None = None):
+        self.buckets: dict[str, bool] = dict(existing or {})
+        self.lock_error = lock_error
+        self.made: list[tuple[str, bool]] = []
+
+    def bucket_exists(self, name: str) -> bool:
+        return name in self.buckets
+
+    def list_buckets(self) -> list[FakeBucket]:
+        return [FakeBucket(name) for name in self.buckets]
+
+    def make_bucket(self, name: str, object_lock: bool = False) -> None:
+        self.made.append((name, object_lock))
+        if object_lock and self.lock_error:
+            raise _s3_error(self.lock_error)
+        self.buckets[name] = object_lock
+
+    def get_object_lock_config(self, name: str) -> object:
+        if not self.buckets[name]:
+            raise _s3_error("ObjectLockConfigurationNotFoundError")
+        return object()
+
+
+def _s3_error(code: str) -> Exception:
+    from minio.error import S3Error
+
+    return S3Error(None, code, code, "resource", "request-id", "host-id")  # type: ignore[arg-type]
+
+
+def _probes_with(client: FakeMinio) -> DependencyProbes:
+    probes = DependencyProbes(build_settings())
+    probes._minio = client  # type: ignore[assignment]
+    return probes
+
+
+async def test_ensure_buckets_creates_all_four_and_locks_only_evidence_buckets() -> None:
+    client = FakeMinio()
+    states = await _probes_with(client).ensure_buckets()
+
+    assert client.made == [
+        ("sentinelforge-evidence", True),
+        ("sentinelforge-warc", True),
+        ("sentinelforge-screenshots", True),
+        ("sentinelforge-reports", False),
+    ]
+    assert [(s.name, s.created, s.object_lock) for s in states] == [
+        ("sentinelforge-evidence", True, True),
+        ("sentinelforge-warc", True, True),
+        ("sentinelforge-screenshots", True, True),
+        ("sentinelforge-reports", True, None),
+    ]
+
+
+async def test_ensure_buckets_is_idempotent_and_reports_an_unlocked_legacy_bucket() -> None:
+    client = FakeMinio(
+        existing={
+            "sentinelforge-evidence": False,
+            "sentinelforge-warc": True,
+            "sentinelforge-screenshots": True,
+            "sentinelforge-reports": False,
+        }
+    )
+    states = await _probes_with(client).ensure_buckets()
+
+    assert client.made == []
+    assert [(s.created, s.object_lock) for s in states] == [
+        (False, False),
+        (False, True),
+        (False, True),
+        (False, None),
+    ]
+
+
+async def test_ensure_buckets_fails_closed_without_lock_support() -> None:
+    from minio.error import S3Error
+
+    client = FakeMinio(lock_error="NotImplemented")
+    with pytest.raises(S3Error):
+        await _probes_with(client).ensure_buckets()
+
+
+async def test_minio_readiness_fails_when_evidence_bucket_lacks_object_lock() -> None:
+    client = FakeMinio(
+        existing={
+            "sentinelforge-evidence": False,
+            "sentinelforge-warc": True,
+            "sentinelforge-screenshots": True,
+            "sentinelforge-reports": False,
+        }
+    )
+    with pytest.raises(BucketObjectLockError, match="sentinelforge-evidence"):
+        await _probes_with(client).minio()
+
+
+async def test_ensure_buckets_treats_a_lost_creation_race_as_existing() -> None:
+    client = FakeMinio()
+
+    def racing_make(name: str, object_lock: bool = False) -> None:
+        # Another replica creates the bucket between our exists check and our create.
+        client.buckets[name] = object_lock
+        raise _s3_error("BucketAlreadyOwnedByYou")
+
+    client.make_bucket = racing_make  # type: ignore[method-assign]
+    states = await _probes_with(client).ensure_buckets()
+    assert [s.created for s in states] == [False, False, False, False]
+
+
+async def test_minio_readiness_names_every_missing_bucket() -> None:
+    client = FakeMinio(existing={"sentinelforge-evidence": True, "sentinelforge-reports": False})
+    with pytest.raises(BucketMissingError, match="sentinelforge-warc, sentinelforge-screenshots"):
+        await _probes_with(client).minio()
+
+
+async def test_minio_readiness_passes_when_every_bucket_exists() -> None:
+    client = FakeMinio()
+    probes = _probes_with(client)
+    await probes.ensure_buckets()
+    await probes.minio()
+    assert await probes.existing_buckets() == [
+        "sentinelforge-evidence",
+        "sentinelforge-warc",
+        "sentinelforge-screenshots",
+        "sentinelforge-reports",
+    ]
+
+
+async def test_schema_summary_requires_a_database_url() -> None:
+    probes = DependencyProbes(build_settings(database_url=""))
+    with pytest.raises(ProbeNotConfiguredError, match="DATABASE_URL"):
+        await probes.schema_summary()

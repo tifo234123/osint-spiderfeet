@@ -1,4 +1,31 @@
 import {
+  ALERT_RULE_TYPES,
+  CRAWL_JOB_STATUSES,
+  DEFAULT_MINIO_BUCKETS,
+  ENTITY_TYPES,
+  FINDING_STATUSES,
+  FINDING_TYPES,
+  NOTIFICATION_CHANNELS,
+  NOTIFICATION_STATUSES,
+  SENTINELFORGE_TABLES,
+  SEVERITIES,
+  USER_ROLES,
+  WATCH_TYPES,
+  isAlertRuleType,
+  isAuditLogEntry,
+  isBreachEventSummary,
+  isCrawlJobStatus,
+  isEntityType,
+  isFindingStatus,
+  isFindingType,
+  isLLMRunRecord,
+  isNotificationChannel,
+  isNotificationStatus,
+  isSchemaStatusResponse,
+  isSeverity,
+  isUserRole,
+  isWatchType,
+  isWatchlistItem,
   isBreachFindingRecord,
   isCandidateStatus,
   isDependencyCheck,
@@ -146,6 +173,231 @@ describe("isBreachFindingRecord", () => {
   it("rejects confidence outside 0..1 and a record without evidence", () => {
     expect(isBreachFindingRecord({ ...finding, confidence: 1.01 })).toBe(false);
     expect(isBreachFindingRecord({ ...finding, evidence_spans: [] })).toBe(false);
+  });
+});
+
+describe("PR-02 closed sets", () => {
+  const cases: [string, readonly string[], readonly string[], (value: unknown) => boolean][] = [
+    [
+      "EntityType",
+      ENTITY_TYPES,
+      ["email", "domain", "username", "phone", "ip", "hash", "keyword"],
+      isEntityType,
+    ],
+    [
+      "FindingType",
+      FINDING_TYPES,
+      ["breach_exposure", "darkweb_mention", "paste_leak", "stealer_log"],
+      isFindingType,
+    ],
+    ["Severity", SEVERITIES, ["info", "low", "medium", "high", "critical"], isSeverity],
+    [
+      "FindingStatus",
+      FINDING_STATUSES,
+      ["open", "triaged", "resolved", "false_positive"],
+      isFindingStatus,
+    ],
+    ["WatchType", WATCH_TYPES, ["domain", "email", "keyword", "ip"], isWatchType],
+    [
+      "AlertRuleType",
+      ALERT_RULE_TYPES,
+      ["keyword", "source", "risk_threshold", "new_finding"],
+      isAlertRuleType,
+    ],
+    [
+      "NotificationChannel",
+      NOTIFICATION_CHANNELS,
+      ["email", "webhook", "slack", "teams"],
+      isNotificationChannel,
+    ],
+    [
+      "NotificationStatus",
+      NOTIFICATION_STATUSES,
+      ["pending", "sent", "failed", "suppressed"],
+      isNotificationStatus,
+    ],
+    [
+      "CrawlJobStatus",
+      CRAWL_JOB_STATUSES,
+      ["queued", "running", "succeeded", "failed", "cancelled"],
+      isCrawlJobStatus,
+    ],
+    ["UserRole", USER_ROLES, ["admin", "analyst", "viewer"], isUserRole],
+  ];
+
+  for (const [name, values, expected, guard] of cases) {
+    it(`${name} matches the contract exactly`, () => {
+      expect([...values]).toEqual(expected);
+      for (const value of expected) expect(guard(value)).toBe(true);
+      expect(guard(expected[0]?.toUpperCase())).toBe(false);
+      expect(guard("")).toBe(false);
+      expect(guard(null)).toBe(false);
+    });
+  }
+
+  it("lists the fourteen tables and four buckets", () => {
+    expect(SENTINELFORGE_TABLES).toHaveLength(14);
+    expect(new Set(SENTINELFORGE_TABLES).size).toBe(14);
+    expect([...DEFAULT_MINIO_BUCKETS]).toEqual([
+      "sentinelforge-evidence",
+      "sentinelforge-warc",
+      "sentinelforge-screenshots",
+      "sentinelforge-reports",
+    ]);
+  });
+});
+
+describe("isBreachEventSummary", () => {
+  const event = {
+    id: "0b6f5d0e-1c1e-4d5c-9a51-3a1f0e2b7c10",
+    source_provider: "local_corpus",
+    external_key: HASH,
+    name: "synthetic-fixture",
+    title: "Synthetic fixture",
+    domain: "example.com",
+    breach_date: "2026-01-15",
+    added_date: "2026-02-01T00:00:00+00:00",
+    pwn_count: 0,
+    data_classes: ["Email addresses"],
+    is_verified: false,
+    is_sensitive: false,
+    raw_document_id: "4a0e9b8e-0f45-4c5a-8f8e-2d7c1b6a9e33",
+  };
+
+  it("accepts a summary with nullable fields set to null", () => {
+    expect(isBreachEventSummary(event)).toBe(true);
+    expect(
+      isBreachEventSummary({ ...event, domain: null, breach_date: null, raw_document_id: null }),
+    ).toBe(true);
+  });
+
+  it("rejects an unknown provider, a datetime breach date and a bad count", () => {
+    expect(isBreachEventSummary({ ...event, source_provider: "scraped" })).toBe(false);
+    expect(isBreachEventSummary({ ...event, breach_date: "2026-01-15T00:00:00Z" })).toBe(false);
+    expect(isBreachEventSummary({ ...event, pwn_count: -1 })).toBe(false);
+    expect(isBreachEventSummary({ ...event, pwn_count: 1.5 })).toBe(false);
+  });
+});
+
+describe("isWatchlistItem", () => {
+  const item = {
+    id: "8d3c1e2f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+    watch_type: "domain",
+    value: "Example.COM",
+    normalized_value: "example.com",
+    description: null,
+    enabled: true,
+    created_by: null,
+    created_at: "2026-11-27T10:00:00+00:00",
+  };
+
+  it("accepts an item", () => {
+    expect(isWatchlistItem(item)).toBe(true);
+  });
+
+  it("rejects a watch type the table does not allow and a non-boolean flag", () => {
+    expect(isWatchlistItem({ ...item, watch_type: "username" })).toBe(false);
+    expect(isWatchlistItem({ ...item, enabled: "yes" })).toBe(false);
+  });
+});
+
+describe("isAuditLogEntry", () => {
+  const entry = {
+    id: "1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9",
+    actor_user_id: "8d3c1e2f-5a6b-4c7d-8e9f-0a1b2c3d4e5f",
+    actor_type: "user",
+    action: "finding.status_change",
+    resource_type: "finding",
+    resource_id: "fnd-0001",
+    details_json: { from: "open", to: "triaged" },
+    request_id: "req-1",
+    created_at: "2026-11-27T10:00:00+00:00",
+  };
+
+  it("accepts a user entry and a system entry without an actor", () => {
+    expect(isAuditLogEntry(entry)).toBe(true);
+    expect(
+      isAuditLogEntry({ ...entry, actor_type: "system", actor_user_id: null, request_id: null }),
+    ).toBe(true);
+  });
+
+  it("rejects an actor that disagrees with actor_type", () => {
+    expect(isAuditLogEntry({ ...entry, actor_user_id: null })).toBe(false);
+    expect(isAuditLogEntry({ ...entry, actor_type: "agent" })).toBe(false);
+  });
+
+  it("rejects an action outside <resource>.<verb> and non-object details", () => {
+    expect(isAuditLogEntry({ ...entry, action: "login" })).toBe(false);
+    expect(isAuditLogEntry({ ...entry, action: "User.Login" })).toBe(false);
+    expect(isAuditLogEntry({ ...entry, details_json: [] })).toBe(false);
+  });
+});
+
+describe("isLLMRunRecord", () => {
+  const run = {
+    id: "2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d",
+    role: "verifier",
+    task_type: "triage",
+    provider: "anthropic",
+    model: "test-model-a",
+    effort: "medium",
+    prompt_sha256: HASH,
+    response_sha256: HASH,
+    prompt_tokens: 812,
+    completion_tokens: 96,
+    estimated_cost_usd: 0.0041,
+    latency_ms: 1532.4,
+    attempts: 1,
+    fallback_depth: 0,
+    status: "succeeded",
+    error_detail: null,
+    created_at: "2026-11-27T10:00:00+00:00",
+  };
+
+  it("accepts a succeeded run and a budget_exceeded run without a response", () => {
+    expect(isLLMRunRecord(run)).toBe(true);
+    expect(
+      isLLMRunRecord({
+        ...run,
+        status: "budget_exceeded",
+        response_sha256: null,
+        attempts: 0,
+        error_detail: "monthly cap reached",
+      }),
+    ).toBe(true);
+  });
+
+  it("rejects an unknown provider, task type or status", () => {
+    expect(isLLMRunRecord({ ...run, provider: "openai" })).toBe(false);
+    expect(isLLMRunRecord({ ...run, task_type: "chat" })).toBe(false);
+    expect(isLLMRunRecord({ ...run, status: "pending" })).toBe(false);
+  });
+
+  it("rejects a non-hex digest and invalid counters", () => {
+    expect(isLLMRunRecord({ ...run, prompt_sha256: "A".repeat(64) })).toBe(false);
+    expect(isLLMRunRecord({ ...run, prompt_tokens: -1 })).toBe(false);
+    expect(isLLMRunRecord({ ...run, estimated_cost_usd: Number.NaN })).toBe(false);
+  });
+});
+
+describe("isSchemaStatusResponse", () => {
+  const body = {
+    alembic_revision: "0008",
+    tables: { users: 1, audit_log: 0 },
+    buckets: ["sentinelforge-evidence"],
+  };
+
+  it("accepts a migrated body and an unmigrated one", () => {
+    expect(isSchemaStatusResponse(body)).toBe(true);
+    expect(isSchemaStatusResponse({ alembic_revision: null, tables: {}, buckets: [] })).toBe(true);
+  });
+
+  it("rejects an empty revision, a bad count, a non-object table map and a non-string bucket", () => {
+    expect(isSchemaStatusResponse({ ...body, alembic_revision: "" })).toBe(false);
+    expect(isSchemaStatusResponse({ ...body, tables: { users: 1.5 } })).toBe(false);
+    expect(isSchemaStatusResponse({ ...body, tables: { users: -1 } })).toBe(false);
+    expect(isSchemaStatusResponse({ ...body, tables: [] })).toBe(false);
+    expect(isSchemaStatusResponse({ ...body, buckets: [1] })).toBe(false);
   });
 });
 

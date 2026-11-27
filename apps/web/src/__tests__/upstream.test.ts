@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fetchSystemStatus, resolveApiBaseUrl } from "@/lib/upstream";
+import { fetchSchemaStatus, fetchSystemStatus, resolveApiBaseUrl } from "@/lib/upstream";
 import { systemStatus } from "./fixtures";
 
 function respond(body: unknown, status = 200): typeof fetch {
@@ -69,6 +69,48 @@ describe("fetchSystemStatus", () => {
     expect(await fetchSystemStatus("http://api:8000", respond({ status: "ok" }))).toMatchObject({
       ok: false,
       error: { kind: "invalid" },
+    });
+  });
+});
+
+describe("fetchSchemaStatus", () => {
+  const schema = { alembic_revision: "0008", tables: { users: 1 }, buckets: [] };
+
+  it("calls the schema path and returns the body", async () => {
+    let called = "";
+    const fetchImpl: typeof fetch = async (input) => {
+      called = String(input);
+      return respond(schema)(input);
+    };
+    const envelope = await fetchSchemaStatus("http://api:8000", fetchImpl);
+    expect(called).toBe("http://api:8000/api/v1/system/schema");
+    expect(envelope).toMatchObject({ ok: true, data: schema });
+  });
+
+  it("names the schema endpoint on a 404", async () => {
+    const envelope = await fetchSchemaStatus("http://api:8000", respond({}, 404));
+    expect(envelope).toMatchObject({
+      ok: false,
+      error: { kind: "http", http_status: 404, message: "schema endpoint returned HTTP 404" },
+    });
+  });
+
+  it("maps a connection failure to unreachable without leaking the cause", async () => {
+    const envelope = await fetchSchemaStatus("http://api:8000", async () => {
+      throw new TypeError("connect ECONNREFUSED 10.0.0.7:8000 api.internal");
+    });
+    expect(envelope).toMatchObject({ ok: false, error: { kind: "unreachable" } });
+    expect(JSON.stringify(envelope)).not.toMatch(/10\.0\.0\.7|api\.internal/);
+  });
+
+  it("rejects a body that is not SchemaStatusResponse", async () => {
+    const envelope = await fetchSchemaStatus(
+      "http://api:8000",
+      respond({ alembic_revision: "0008", tables: { users: -1 }, buckets: [] }),
+    );
+    expect(envelope).toMatchObject({
+      ok: false,
+      error: { kind: "invalid", message: "response does not match SchemaStatusResponse" },
     });
   });
 });

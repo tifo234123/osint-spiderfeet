@@ -51,6 +51,112 @@ export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number];
 export const DEPENDENCY_CHECK_STATUSES = ["ok", "error", "unconfigured"] as const;
 export type DependencyCheckStatus = (typeof DEPENDENCY_CHECK_STATUSES)[number];
 
+// The sets below mirror the CHECK constraints in docs/contracts/pr-02-data-model.md.
+
+export const ENTITY_TYPES = [
+  "email",
+  "domain",
+  "username",
+  "phone",
+  "ip",
+  "hash",
+  "keyword",
+] as const;
+export type EntityType = (typeof ENTITY_TYPES)[number];
+
+export const FINDING_TYPES = [
+  "breach_exposure",
+  "darkweb_mention",
+  "paste_leak",
+  "stealer_log",
+] as const;
+export type FindingType = (typeof FINDING_TYPES)[number];
+
+/** Ascending; the scorer derives it from `risk_score`. */
+export const SEVERITIES = ["info", "low", "medium", "high", "critical"] as const;
+export type Severity = (typeof SEVERITIES)[number];
+
+export const FINDING_STATUSES = ["open", "triaged", "resolved", "false_positive"] as const;
+export type FindingStatus = (typeof FINDING_STATUSES)[number];
+
+export const WATCH_TYPES = ["domain", "email", "keyword", "ip"] as const;
+export type WatchType = (typeof WATCH_TYPES)[number];
+
+export const ALERT_RULE_TYPES = ["keyword", "source", "risk_threshold", "new_finding"] as const;
+export type AlertRuleType = (typeof ALERT_RULE_TYPES)[number];
+
+export const NOTIFICATION_CHANNELS = ["email", "webhook", "slack", "teams"] as const;
+export type NotificationChannel = (typeof NOTIFICATION_CHANNELS)[number];
+
+export const NOTIFICATION_STATUSES = ["pending", "sent", "failed", "suppressed"] as const;
+export type NotificationStatus = (typeof NOTIFICATION_STATUSES)[number];
+
+export const CRAWL_JOB_STATUSES = [
+  "queued",
+  "running",
+  "succeeded",
+  "failed",
+  "cancelled",
+] as const;
+export type CrawlJobStatus = (typeof CRAWL_JOB_STATUSES)[number];
+
+export const USER_ROLES = ["admin", "analyst", "viewer"] as const;
+export type UserRole = (typeof USER_ROLES)[number];
+
+export const AUDIT_ACTOR_TYPES = ["user", "system", "agent"] as const;
+export type AuditActorType = (typeof AUDIT_ACTOR_TYPES)[number];
+
+export const LLM_TASK_TYPES = [
+  "architecture",
+  "discovery",
+  "extraction",
+  "triage",
+  "narrative",
+  "review",
+  "health_probe",
+] as const;
+export type LLMTaskType = (typeof LLM_TASK_TYPES)[number];
+
+export const LLM_RUN_STATUSES = ["succeeded", "failed", "budget_exceeded"] as const;
+export type LLMRunStatus = (typeof LLM_RUN_STATUSES)[number];
+
+export const BREACH_SOURCE_PROVIDERS = [
+  "hibp",
+  "xposedornot",
+  "leakcheck",
+  "hudsonrock",
+  "local_corpus",
+  "darkweb",
+] as const;
+export type BreachSourceProvider = (typeof BREACH_SOURCE_PROVIDERS)[number];
+
+/** Every PR-02 table, in migration creation order. */
+export const SENTINELFORGE_TABLES = [
+  "users",
+  "audit_log",
+  "llm_runs",
+  "source_candidates",
+  "sources",
+  "crawl_jobs",
+  "raw_documents",
+  "entities",
+  "breach_events",
+  "breach_accounts",
+  "findings",
+  "watchlist",
+  "alert_rules",
+  "notifications",
+] as const;
+export type SentinelforgeTable = (typeof SENTINELFORGE_TABLES)[number];
+
+/** Default names; each is overridable through its `MINIO_BUCKET_*` variable. */
+export const DEFAULT_MINIO_BUCKETS = [
+  "sentinelforge-evidence",
+  "sentinelforge-warc",
+  "sentinelforge-screenshots",
+  "sentinelforge-reports",
+] as const;
+
 // ---------------------------------------------------------------- health and status
 
 export interface HealthLiveResponse {
@@ -121,6 +227,80 @@ export interface BreachFindingRecord {
   discovered_at: string;
 }
 
+// ---------------------------------------------------------------- data model
+
+export interface BreachEventSummary {
+  id: string;
+  source_provider: BreachSourceProvider;
+  external_key: string;
+  name: string;
+  title: string;
+  domain: string | null;
+  /** `YYYY-MM-DD`, or null when the provider does not know it. */
+  breach_date: string | null;
+  added_date: string;
+  pwn_count: number;
+  data_classes: string[];
+  is_verified: boolean;
+  is_sensitive: boolean;
+  raw_document_id: string | null;
+}
+
+export interface WatchlistItem {
+  id: string;
+  watch_type: WatchType;
+  value: string;
+  normalized_value: string;
+  description: string | null;
+  enabled: boolean;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface AuditLogEntry {
+  id: string;
+  /** Set exactly when `actor_type` is `user`. */
+  actor_user_id: string | null;
+  actor_type: AuditActorType;
+  /** `<resource>.<verb>`, e.g. `finding.status_change`. */
+  action: string;
+  resource_type: string;
+  resource_id: string;
+  details_json: Record<string, unknown>;
+  request_id: string | null;
+  created_at: string;
+}
+
+/** Prompts and responses are never stored, only their SHA-256 digests. */
+export interface LLMRunRecord {
+  id: string;
+  role: Role;
+  task_type: LLMTaskType;
+  provider: LLMProvider;
+  model: string;
+  effort: Effort;
+  prompt_sha256: string;
+  response_sha256: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  estimated_cost_usd: number;
+  latency_ms: number;
+  attempts: number;
+  fallback_depth: number;
+  status: LLMRunStatus;
+  error_detail: string | null;
+  created_at: string;
+}
+
+/** Body of `GET /api/v1/system/schema`. */
+export interface SchemaStatusResponse {
+  /** Null when `alembic_version` has no row: nothing is migrated. */
+  alembic_revision: string | null;
+  /** Row count per table; a table not yet created is absent. */
+  tables: Record<string, number>;
+  buckets: string[];
+}
+
 // ---------------------------------------------------------------- guards
 
 type UnknownRecord = Record<string, unknown>;
@@ -149,6 +329,22 @@ function isMember<T extends string>(values: readonly T[], value: unknown): value
   return typeof value === "string" && (values as readonly string[]).includes(value);
 }
 
+function isNullableString(value: unknown): value is string | null {
+  return value === null || typeof value === "string";
+}
+
+function isNonNegativeInteger(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0;
+}
+
+function isNonNegativeNumber(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0;
+}
+
+function isSha256Hex(value: unknown): value is string {
+  return typeof value === "string" && SHA256_HEX.test(value);
+}
+
 function isTimestamp(value: unknown): value is string {
   return typeof value === "string" && !Number.isNaN(Date.parse(value));
 }
@@ -166,6 +362,30 @@ export const isNetworkTier = (value: unknown): value is NetworkTier =>
   isMember(NETWORK_TIERS, value);
 export const isCandidateStatus = (value: unknown): value is CandidateStatus =>
   isMember(CANDIDATE_STATUSES, value);
+export const isEntityType = (value: unknown): value is EntityType => isMember(ENTITY_TYPES, value);
+export const isFindingType = (value: unknown): value is FindingType =>
+  isMember(FINDING_TYPES, value);
+export const isSeverity = (value: unknown): value is Severity => isMember(SEVERITIES, value);
+export const isFindingStatus = (value: unknown): value is FindingStatus =>
+  isMember(FINDING_STATUSES, value);
+export const isWatchType = (value: unknown): value is WatchType => isMember(WATCH_TYPES, value);
+export const isAlertRuleType = (value: unknown): value is AlertRuleType =>
+  isMember(ALERT_RULE_TYPES, value);
+export const isNotificationChannel = (value: unknown): value is NotificationChannel =>
+  isMember(NOTIFICATION_CHANNELS, value);
+export const isNotificationStatus = (value: unknown): value is NotificationStatus =>
+  isMember(NOTIFICATION_STATUSES, value);
+export const isCrawlJobStatus = (value: unknown): value is CrawlJobStatus =>
+  isMember(CRAWL_JOB_STATUSES, value);
+export const isUserRole = (value: unknown): value is UserRole => isMember(USER_ROLES, value);
+export const isAuditActorType = (value: unknown): value is AuditActorType =>
+  isMember(AUDIT_ACTOR_TYPES, value);
+export const isLLMTaskType = (value: unknown): value is LLMTaskType =>
+  isMember(LLM_TASK_TYPES, value);
+export const isLLMRunStatus = (value: unknown): value is LLMRunStatus =>
+  isMember(LLM_RUN_STATUSES, value);
+export const isBreachSourceProvider = (value: unknown): value is BreachSourceProvider =>
+  isMember(BREACH_SOURCE_PROVIDERS, value);
 
 export function isHealthLiveResponse(value: unknown): value is HealthLiveResponse {
   return (
@@ -267,5 +487,91 @@ export function isBreachFindingRecord(value: unknown): value is BreachFindingRec
     typeof value.discovered_at === "string" &&
     AWARE_ISO_DATETIME.test(value.discovered_at) &&
     isTimestamp(value.discovered_at)
+  );
+}
+
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const AUDIT_ACTION = /^[a-z][a-z_]*(\.[a-z][a-z_]*)+$/;
+
+export function isBreachEventSummary(value: unknown): value is BreachEventSummary {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    isBreachSourceProvider(value.source_provider) &&
+    isNonEmptyString(value.external_key) &&
+    isNonEmptyString(value.name) &&
+    isNonEmptyString(value.title) &&
+    isNullableString(value.domain) &&
+    (value.breach_date === null ||
+      (typeof value.breach_date === "string" && ISO_DATE.test(value.breach_date))) &&
+    isTimestamp(value.added_date) &&
+    isNonNegativeInteger(value.pwn_count) &&
+    isStringArray(value.data_classes) &&
+    typeof value.is_verified === "boolean" &&
+    typeof value.is_sensitive === "boolean" &&
+    isNullableString(value.raw_document_id)
+  );
+}
+
+export function isWatchlistItem(value: unknown): value is WatchlistItem {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    isWatchType(value.watch_type) &&
+    isNonEmptyString(value.value) &&
+    isNonEmptyString(value.normalized_value) &&
+    isNullableString(value.description) &&
+    typeof value.enabled === "boolean" &&
+    isNullableString(value.created_by) &&
+    isTimestamp(value.created_at)
+  );
+}
+
+export function isAuditLogEntry(value: unknown): value is AuditLogEntry {
+  if (!isRecord(value) || !isAuditActorType(value.actor_type)) return false;
+  const actor = value.actor_user_id;
+  return (
+    isNonEmptyString(value.id) &&
+    (value.actor_type === "user" ? isNonEmptyString(actor) : actor === null) &&
+    typeof value.action === "string" &&
+    AUDIT_ACTION.test(value.action) &&
+    isNonEmptyString(value.resource_type) &&
+    isNonEmptyString(value.resource_id) &&
+    isRecord(value.details_json) &&
+    isNullableString(value.request_id) &&
+    isTimestamp(value.created_at)
+  );
+}
+
+export function isLLMRunRecord(value: unknown): value is LLMRunRecord {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    isRole(value.role) &&
+    isLLMTaskType(value.task_type) &&
+    isLLMProvider(value.provider) &&
+    isNonEmptyString(value.model) &&
+    isEffort(value.effort) &&
+    isSha256Hex(value.prompt_sha256) &&
+    (value.response_sha256 === null || isSha256Hex(value.response_sha256)) &&
+    isNonNegativeInteger(value.prompt_tokens) &&
+    isNonNegativeInteger(value.completion_tokens) &&
+    isNonNegativeNumber(value.estimated_cost_usd) &&
+    isNonNegativeNumber(value.latency_ms) &&
+    isNonNegativeInteger(value.attempts) &&
+    isNonNegativeInteger(value.fallback_depth) &&
+    isLLMRunStatus(value.status) &&
+    isNullableString(value.error_detail) &&
+    isTimestamp(value.created_at)
+  );
+}
+
+export function isSchemaStatusResponse(value: unknown): value is SchemaStatusResponse {
+  return (
+    isRecord(value) &&
+    (value.alembic_revision === null || isNonEmptyString(value.alembic_revision)) &&
+    isRecord(value.tables) &&
+    Object.values(value.tables).every(isNonNegativeInteger) &&
+    isStringArray(value.buckets)
   );
 }

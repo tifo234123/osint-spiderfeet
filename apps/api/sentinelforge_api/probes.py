@@ -11,6 +11,7 @@ import asyncio
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
 from typing import Any, Final, Protocol
 from urllib.parse import unquote, urlsplit
 
@@ -24,6 +25,7 @@ from pydantic import SecretStr
 from sentinelforge_shared.config import SharedSettings
 from sentinelforge_shared.schemas import DependencyCheck
 
+from .db.models import TABLE_NAMES
 from .logging import get_logger
 
 PROBE_TIMEOUT_SECONDS: Final = 2.0
@@ -38,6 +40,9 @@ _USERINFO = re.compile(r"(?i)\b([a-z][a-z0-9+.-]*://)[^/@\s]*@")
 _CREDENTIAL_PAIR = re.compile(
     r"(?i)([\w.-]*(?:password|passwd|secret|key|token)[\w.-]*\s*=\s*)[^\s&;,'\"]+"
 )
+# S3 error codes meaning "another replica created it first": the bucket exists, which is enough.
+_BUCKET_RACE_CODES: Final = frozenset({"BucketAlreadyOwnedByYou", "BucketAlreadyExists"})
+_NO_LOCK_CONFIG: Final = "ObjectLockConfigurationNotFoundError"
 # Shorter configured secrets are left alone: masking every "ab" in an error would
 # mangle the message without hiding anything worth hiding.
 _MIN_SECRET_LENGTH: Final = 4
@@ -53,8 +58,27 @@ class BucketMissingError(Exception):
     pass
 
 
+class BucketObjectLockError(Exception):
+    pass
+
+
 class WorkerUnavailableError(Exception):
     pass
+
+
+@dataclass(frozen=True, slots=True)
+class BucketState:
+    """``object_lock`` is ``None`` for a bucket that is not meant to carry a lock."""
+
+    name: str
+    created: bool
+    object_lock: bool | None
+
+
+@dataclass(frozen=True, slots=True)
+class SchemaSummary:
+    alembic_revision: str | None
+    tables: dict[str, int]
 
 
 class ProbeSet(Protocol):
@@ -66,7 +90,11 @@ class ProbeSet(Protocol):
 
     async def worker(self, timeout_s: float) -> None: ...
 
-    async def ensure_evidence_bucket(self) -> bool: ...
+    async def ensure_buckets(self) -> list[BucketState]: ...
+
+    async def existing_buckets(self) -> list[str]: ...
+
+    async def schema_summary(self) -> SchemaSummary: ...
 
     async def aclose(self) -> None: ...
 
@@ -247,25 +275,93 @@ class DependencyProbes:
             )
         return self._minio
 
-    async def minio(self) -> None:
-        client = self._minio_client()
-        bucket = self._settings.minio_bucket_evidence
-        if not await asyncio.to_thread(client.bucket_exists, bucket):
-            raise BucketMissingError(f"bucket {bucket} does not exist")
+    def _locked_buckets(self) -> frozenset[str]:
+        # MinIO cannot turn object lock on for an existing bucket, so it is requested at creation.
+        return frozenset(
+            {
+                self._settings.minio_bucket_evidence,
+                self._settings.minio_bucket_warc,
+                self._settings.minio_bucket_screenshots,
+            }
+        )
 
-    async def ensure_evidence_bucket(self) -> bool:
+    async def minio(self) -> None:
+        present = await self.existing_buckets()
+        missing = [bucket for bucket in self._settings.minio_buckets if bucket not in present]
+        if missing:
+            raise BucketMissingError(f"bucket(s) {', '.join(missing)} do not exist")
         client = self._minio_client()
-        bucket = self._settings.minio_bucket_evidence
-        if await asyncio.to_thread(client.bucket_exists, bucket):
-            return False
+        locked = self._locked_buckets()
+        unlocked = [
+            bucket
+            for bucket in self._settings.minio_buckets
+            if bucket in locked and not await self._has_object_lock(client, bucket)
+        ]
+        if unlocked:
+            raise BucketObjectLockError(
+                f"bucket(s) {', '.join(unlocked)} lack object lock configuration"
+            )
+
+    async def existing_buckets(self) -> list[str]:
+        client = self._minio_client()
+        present = {b.name for b in await asyncio.to_thread(client.list_buckets)}
+        return [bucket for bucket in self._settings.minio_buckets if bucket in present]
+
+    async def ensure_buckets(self) -> list[BucketState]:
+        client = self._minio_client()
+        locked = self._locked_buckets()
+        states: list[BucketState] = []
+        for bucket in dict.fromkeys(self._settings.minio_buckets):
+            wants_lock = bucket in locked
+            created = False
+            if not await asyncio.to_thread(client.bucket_exists, bucket):
+                created = await self._make_bucket(client, bucket, object_lock=wants_lock)
+            lock = await self._has_object_lock(client, bucket) if wants_lock else None
+            states.append(BucketState(name=bucket, created=created, object_lock=lock))
+        return states
+
+    async def _make_bucket(self, client: Minio, bucket: str, *, object_lock: bool) -> bool:
         try:
-            await asyncio.to_thread(client.make_bucket, bucket)
+            await asyncio.to_thread(client.make_bucket, bucket, object_lock=object_lock)
         except S3Error as exc:
-            # Another replica won the race; the bucket exists, which is all we need.
-            if exc.code in {"BucketAlreadyOwnedByYou", "BucketAlreadyExists"}:
+            if exc.code in _BUCKET_RACE_CODES:
                 return False
             raise
         return True
+
+    @staticmethod
+    async def _has_object_lock(client: Minio, bucket: str) -> bool:
+        try:
+            await asyncio.to_thread(client.get_object_lock_config, bucket)
+        except S3Error as exc:
+            if exc.code == _NO_LOCK_CONFIG:
+                return False
+            raise
+        return True
+
+    async def schema_summary(self) -> SchemaSummary:
+        if not self._settings.database_url:
+            raise ProbeNotConfiguredError("DATABASE_URL is not set")
+        pool = await self._postgres_pool()
+        async with pool.acquire() as conn:
+            existing = {
+                row["relname"]
+                for row in await conn.fetch(
+                    "SELECT c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace"
+                    " WHERE n.nspname = current_schema() AND c.relkind = 'r'"
+                    " AND c.relname = ANY($1::text[])",
+                    [*TABLE_NAMES, "alembic_version"],
+                )
+            }
+            revision: str | None = None
+            if "alembic_version" in existing:
+                revision = await conn.fetchval("SELECT version_num FROM alembic_version LIMIT 1")
+            tables: dict[str, int] = {}
+            for table in TABLE_NAMES:
+                if table in existing:
+                    # Table names come from the ORM, never from the request.
+                    tables[table] = await conn.fetchval(f"SELECT count(*) FROM {table}")  # noqa: S608
+        return SchemaSummary(alembic_revision=revision, tables=tables)
 
     def _celery_app(self) -> Any:
         if not self._settings.celery_broker_url:

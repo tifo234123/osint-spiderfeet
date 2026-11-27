@@ -3,7 +3,8 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from enum import StrEnum
 from pathlib import Path
 from typing import Any
 
@@ -11,19 +12,38 @@ import pytest
 from pydantic import SecretStr, ValidationError
 
 from sentinelforge_shared import (
+    AlertRuleType,
+    AuditLogEntrySchema,
+    BreachEventSummary,
     BreachFindingRecord,
+    CandidateStatus,
+    CrawlJobStatus,
     DependencyCheck,
+    Effort,
+    EntityType,
     EvidenceSpan,
+    FindingStatus,
+    FindingType,
     HealthLiveResponse,
     HealthReadyResponse,
     LLMProvidersResponse,
     LLMRequest,
+    LLMResponse,
+    LLMRunRecordSchema,
     LLMTaskType,
+    NetworkTier,
+    NotificationChannel,
+    NotificationStatus,
     Role,
+    Severity,
     SharedSettings,
+    SourceType,
     SystemStatusResponse,
+    UserRole,
+    WatchlistItemSchema,
+    WatchType,
 )
-from sentinelforge_shared.schemas import DETERMINISTIC_SEED
+from sentinelforge_shared.schemas import DETERMINISTIC_SEED, SchemaStatusResponse
 
 SHA_A = "a" * 64
 FAKE_KEYS = {
@@ -315,3 +335,365 @@ def test_provider_summaries_report_unconfigured() -> None:
         fallback_chain=["anthropic"], monthly_cost_cap_usd=0, providers=summaries
     )
     assert response.providers[0].provider == "anthropic"
+
+
+# ---------------------------------------------------------------- domain enums
+
+
+@pytest.mark.parametrize(
+    ("enum", "values"),
+    [
+        (EntityType, ["email", "domain", "username", "phone", "ip", "hash", "keyword"]),
+        (FindingType, ["breach_exposure", "darkweb_mention", "paste_leak", "stealer_log"]),
+        (Severity, ["info", "low", "medium", "high", "critical"]),
+        (FindingStatus, ["open", "triaged", "resolved", "false_positive"]),
+        (WatchType, ["domain", "email", "keyword", "ip"]),
+        (AlertRuleType, ["keyword", "source", "risk_threshold", "new_finding"]),
+        (NotificationChannel, ["email", "webhook", "slack", "teams"]),
+        (NotificationStatus, ["pending", "sent", "failed", "suppressed"]),
+        (CrawlJobStatus, ["queued", "running", "succeeded", "failed", "cancelled"]),
+        (UserRole, ["admin", "analyst", "viewer"]),
+    ],
+)
+def test_domain_enum_values(enum: type[StrEnum], values: list[str]) -> None:
+    assert [member.value for member in enum] == values
+    assert enum(values[0]) == values[0]
+    with pytest.raises(ValueError, match="is not a valid"):
+        enum("not-a-member")
+
+
+@pytest.mark.parametrize(
+    ("enum", "definition"),
+    [
+        (SourceType, "SourceType"),
+        (NetworkTier, "NetworkTier"),
+        (CandidateStatus, "CandidateStatus"),
+    ],
+)
+def test_registry_enums_match_json_schema(enum: type[StrEnum], definition: str) -> None:
+    path = Path(__file__).resolve().parent.parent / "schemas" / "source_registry.schema.json"
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    assert [member.value for member in enum] == schema["$defs"][definition]["enum"]
+
+
+def test_severity_rank_follows_declaration_not_alphabet() -> None:
+    assert [s.rank for s in Severity] == [0, 1, 2, 3, 4]
+    assert Severity.CRITICAL.rank > Severity.HIGH.rank > Severity.INFO.rank
+    assert Severity("critical") < Severity("high")  # plain str ordering is alphabetical
+
+
+def test_crawl_job_terminal_states() -> None:
+    terminal = {s.value for s in CrawlJobStatus if s.is_terminal}
+    assert terminal == {"succeeded", "failed", "cancelled"}
+
+
+# ---------------------------------------------------------------- domain records
+
+NOW = datetime(2026, 11, 1, tzinfo=UTC)
+
+
+def _breach_event(**overrides: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "id": "be-1",
+        "source_provider": "hibp",
+        "external_key": "acme-widgets-2026",
+        "name": "AcmeWidgets",
+        "title": "Acme Widgets",
+        "domain": "acme-widgets.example.com",
+        "breach_date": "2026-09-30",
+        "added_date": "2026-10-01T00:00:00Z",
+        "pwn_count": 3,
+        "data_classes": ["Email addresses", "Passwords"],
+        "is_verified": True,
+        "is_sensitive": False,
+        "raw_document_id": None,
+    }
+    record.update(overrides)
+    return record
+
+
+def test_breach_event_summary_round_trip() -> None:
+    event = BreachEventSummary.model_validate(_breach_event(domain=" Acme-Widgets.Example.COM "))
+    assert event.domain == "acme-widgets.example.com"
+    assert event.breach_date == date(2026, 9, 30)
+    assert BreachEventSummary.model_validate_json(event.model_dump_json()) == event
+
+
+def test_breach_event_summary_defaults_and_blank_domain() -> None:
+    event = BreachEventSummary(
+        id="be-2",
+        source_provider="hibp",  # type: ignore[arg-type]
+        external_key="n-key",
+        name="n",
+        title="t",
+        domain="",
+        added_date=NOW,
+    )
+    assert event.domain is None
+    assert event.breach_date is None
+    assert event.raw_document_id is None
+    assert (event.pwn_count, event.data_classes) == (0, [])
+    assert (event.is_verified, event.is_sensitive) == (False, False)
+
+
+@pytest.mark.parametrize(
+    ("overrides", "fragment"),
+    [
+        ({"pwn_count": -1}, "pwn_count"),
+        ({"data_classes": ["Passwords", "Passwords"]}, "duplicates"),
+        ({"data_classes": [" "]}, "blank entries"),
+        ({"breach_date": "yesterday"}, "breach_date"),
+        ({"source_provider": "unknown"}, "source_provider"),
+        ({"external_key": ""}, "external_key"),
+        ({"name": ""}, "name"),
+        ({"unexpected": 1}, "Extra inputs are not permitted"),
+    ],
+)
+def test_breach_event_summary_rejects_invalid(overrides: dict[str, Any], fragment: str) -> None:
+    with pytest.raises(ValidationError, match=fragment):
+        BreachEventSummary.model_validate(_breach_event(**overrides))
+
+
+@pytest.mark.parametrize(
+    ("watch_type", "raw", "expected_value", "expected_norm"),
+    [
+        (
+            "email",
+            "  Alice.Tester@Example.COM ",
+            "Alice.Tester@Example.COM",
+            "alice.tester@example.com",
+        ),
+        ("domain", "Example.ORG", "Example.ORG", "example.org"),
+        ("ip", " 2001:DB8:0:0::1 ", "2001:DB8:0:0::1", "2001:db8::1"),
+        ("ip", "192.0.2.17", "192.0.2.17", "192.0.2.17"),
+        ("keyword", "Acme Widgets", "Acme Widgets", "acme widgets"),
+    ],
+)
+def test_watchlist_item_normalizes_value(
+    watch_type: str, raw: str, expected_value: str, expected_norm: str
+) -> None:
+    item = WatchlistItemSchema.model_validate(
+        {"id": "w-1", "watch_type": watch_type, "value": raw, "created_at": NOW}
+    )
+    assert item.value == expected_value
+    assert item.normalized_value == expected_norm
+    assert item.watch_type is WatchType(watch_type)
+    assert item.enabled is True
+    assert item.description is None
+    assert item.created_by is None
+
+
+@pytest.mark.parametrize(
+    ("watch_type", "value", "fragment"),
+    [
+        ("email", "alice@localhost", "must name a domain"),
+        ("email", "a@b@example.com", "exactly one @"),
+        ("email", "a b@example.com", "whitespace"),
+        ("domain", "alice@example.com", "must not contain @"),
+        ("keyword", "   ", "must not be blank"),
+        ("ip", "192.0.2.256", "IPv4 or IPv6"),
+        ("phone", "+1-555-0100", "watch_type"),
+        ("username", "alice_t", "watch_type"),
+    ],
+)
+def test_watchlist_item_rejects_invalid(watch_type: str, value: str, fragment: str) -> None:
+    with pytest.raises(ValidationError, match=fragment):
+        WatchlistItemSchema.model_validate(
+            {"id": "w-1", "watch_type": watch_type, "value": value, "created_at": NOW}
+        )
+
+
+def test_watchlist_item_requires_aware_timestamp_and_stays_frozen() -> None:
+    with pytest.raises(ValidationError, match="timezone"):
+        WatchlistItemSchema.model_validate(
+            {"id": "w", "watch_type": "keyword", "value": "x", "created_at": "2026-11-01T00:00:00"}
+        )
+    item = WatchlistItemSchema(id="w", watch_type=WatchType.KEYWORD, value="x", created_at=NOW)
+    with pytest.raises(ValidationError, match="frozen"):
+        item.value = "y"  # type: ignore[misc]
+
+
+def test_audit_log_entry() -> None:
+    entry = AuditLogEntrySchema.model_validate(
+        {
+            "id": "a-1",
+            "actor_user_id": "u-1",
+            "actor_type": "user",
+            "action": "watchlist.create",
+            "resource_type": "watchlist_item",
+            "resource_id": "w-1",
+            "details_json": {"value": "example.org"},
+            "request_id": "req-1",
+            "created_at": NOW,
+        }
+    )
+    assert AuditLogEntrySchema.model_validate_json(entry.model_dump_json()) == entry
+
+    system = AuditLogEntrySchema.model_validate(
+        {
+            "id": "a-2",
+            "actor_type": "system",
+            "action": "seed.run",
+            "resource_type": "system",
+            "resource_id": "seed",
+            "created_at": NOW,
+        }
+    )
+    assert (system.actor_user_id, system.request_id, system.details_json) == (None, None, {})
+    base = {"id": "a-3", "resource_type": "y", "resource_id": "r-1", "created_at": NOW}
+    with pytest.raises(ValidationError, match="actor_type"):
+        AuditLogEntrySchema.model_validate({**base, "action": "x.y", "actor_type": "root"})
+    with pytest.raises(ValidationError, match="actor_user_id"):
+        AuditLogEntrySchema.model_validate({**base, "action": "x.y", "actor_type": "user"})
+    with pytest.raises(ValidationError, match="action"):
+        AuditLogEntrySchema.model_validate({**base, "action": "seed"})
+
+
+def _llm_run(**overrides: Any) -> dict[str, Any]:
+    record: dict[str, Any] = {
+        "id": "r-1",
+        "task_type": "extraction",
+        "role": "corpus_analyst",
+        "provider": "nvidia",
+        "model": "test-model-a",
+        "effort": "high",
+        "prompt_sha256": SHA_A,
+        "response_sha256": SHA_A,
+        "prompt_tokens": 10,
+        "completion_tokens": 5,
+        "estimated_cost_usd": 0.001,
+        "latency_ms": 12.5,
+        "attempts": 1,
+        "fallback_depth": 0,
+        "status": "succeeded",
+        "error_detail": None,
+        "created_at": "2026-11-01T00:00:00Z",
+    }
+    record.update(overrides)
+    return record
+
+
+def test_llm_run_record_round_trip() -> None:
+    run = LLMRunRecordSchema.model_validate(_llm_run())
+    assert (run.task_type, run.role, run.provider) == ("extraction", "corpus_analyst", "nvidia")
+    assert LLMRunRecordSchema.model_validate_json(run.model_dump_json()) == run
+    failed = LLMRunRecordSchema.model_validate(
+        _llm_run(status="failed", response_sha256=None, error_detail="timeout")
+    )
+    assert failed.error_detail == "timeout"
+    budget = LLMRunRecordSchema.model_validate(
+        _llm_run(
+            status="budget_exceeded",
+            attempts=0,
+            response_sha256=None,
+            error_detail="cap reached",
+        )
+    )
+    assert budget.attempts == 0
+
+
+@pytest.mark.parametrize(
+    ("overrides", "fragment"),
+    [
+        ({"error_detail": "boom"}, "must not carry an error_detail"),
+        ({"status": "failed", "response_sha256": None}, "must carry error_detail"),
+        (
+            {"status": "failed", "response_sha256": None, "error_detail": "  "},
+            "must carry error_detail",
+        ),
+        ({"status": "budget_exceeded", "attempts": 1, "error_detail": "cap"}, "attempts == 0"),
+        ({"provider": "openai"}, "provider"),
+        ({"prompt_sha256": "A" * 64}, "prompt_sha256"),
+        ({"attempts": 0}, "attempts >= 1"),
+        ({"estimated_cost_usd": -0.01}, "estimated_cost_usd"),
+        ({"created_at": "2026-11-01T00:00:00"}, "timezone"),
+        ({"prompt": "secret text"}, "Extra inputs are not permitted"),
+    ],
+)
+def test_llm_run_record_rejects_invalid(overrides: dict[str, Any], fragment: str) -> None:
+    with pytest.raises(ValidationError, match=fragment):
+        LLMRunRecordSchema.model_validate(_llm_run(**overrides))
+
+
+def test_llm_run_record_from_response() -> None:
+    response = LLMResponse(
+        provider="gemini",
+        model="test-model-c",
+        content="{}",
+        prompt_tokens=7,
+        completion_tokens=3,
+        estimated_cost_usd=0.5,
+        latency_ms=40.0,
+        attempts=2,
+        role=Role.REVIEWER,
+        effort=Effort.LOW,
+        prompt_sha256=SHA_A,
+        fallback_depth=1,
+    )
+    run = LLMRunRecordSchema.from_response(
+        record_id="r-9",
+        task_type=LLMTaskType.REVIEW,
+        response=response,
+        response_sha256=SHA_A,
+        created_at=NOW,
+    )
+    assert run.model_dump() == {
+        "id": "r-9",
+        "task_type": "review",
+        "role": "reviewer",
+        "provider": "gemini",
+        "model": "test-model-c",
+        "effort": "low",
+        "prompt_sha256": SHA_A,
+        "response_sha256": SHA_A,
+        "prompt_tokens": 7,
+        "completion_tokens": 3,
+        "estimated_cost_usd": 0.5,
+        "latency_ms": 40.0,
+        "attempts": 2,
+        "fallback_depth": 1,
+        "status": "succeeded",
+        "error_detail": None,
+        "created_at": NOW,
+    }
+
+
+# ---------------------------------------------------------------- MinIO buckets
+
+
+def test_minio_buckets_defaults() -> None:
+    settings = SharedSettings(_env_file=None)
+    assert settings.minio_buckets == (
+        "sentinelforge-evidence",
+        "sentinelforge-warc",
+        "sentinelforge-screenshots",
+        "sentinelforge-reports",
+    )
+
+
+def test_minio_buckets_follow_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("MINIO_BUCKET_WARC", "custom-warc")
+    monkeypatch.setenv("MINIO_BUCKET_REPORTS", "custom-reports")
+    settings = SharedSettings(_env_file=None)
+    assert settings.minio_buckets == (
+        "sentinelforge-evidence",
+        "custom-warc",
+        "sentinelforge-screenshots",
+        "custom-reports",
+    )
+
+
+def test_schema_status_response_round_trip_and_rejects_extra() -> None:
+    status = SchemaStatusResponse(
+        alembic_revision="0008",
+        tables={"findings": 5, "users": 0},
+        buckets=["sentinelforge-evidence"],
+    )
+    assert SchemaStatusResponse.model_validate_json(status.model_dump_json()) == status
+    assert (
+        SchemaStatusResponse(alembic_revision=None, tables={}, buckets=[]).alembic_revision is None
+    )
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        SchemaStatusResponse.model_validate(
+            {"alembic_revision": None, "tables": {}, "buckets": [], "rows": []}
+        )

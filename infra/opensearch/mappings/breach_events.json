@@ -1,0 +1,395 @@
+{
+  "settings": {
+    "index": {
+      "number_of_shards": 1,
+      "number_of_replicas": 1,
+      "refresh_interval": "5s",
+      "max_result_window": 10000,
+      "mapping": {
+        "total_fields": {
+          "limit": 200
+        },
+        "depth": {
+          "limit": 5
+        },
+        "nested_fields": {
+          "limit": 10
+        },
+        "ignore_malformed": false
+      }
+    },
+    "analysis": {
+      "normalizer": {
+        "lowercase_normalizer": {
+          "type": "custom",
+          "char_filter": [],
+          "filter": [
+            "lowercase",
+            "asciifolding"
+          ]
+        }
+      },
+      "char_filter": {
+        "defang_dot": {
+          "type": "pattern_replace",
+          "pattern": "\\[\\.\\]|\\(\\.\\)|\\{\\.\\}",
+          "replacement": "."
+        },
+        "defang_at": {
+          "type": "pattern_replace",
+          "pattern": "\\[@\\]|\\(at\\)|\\[at\\]",
+          "replacement": "@"
+        },
+        "defang_scheme": {
+          "type": "pattern_replace",
+          "pattern": "(?i)hxxp",
+          "replacement": "http"
+        }
+      },
+      "tokenizer": {
+        "domain_hierarchy_tokenizer": {
+          "type": "path_hierarchy",
+          "delimiter": ".",
+          "reverse": true
+        },
+        "url_email_tokenizer": {
+          "type": "uax_url_email",
+          "max_token_length": 255
+        }
+      },
+      "filter": {
+        "email_parts": {
+          "type": "pattern_capture",
+          "preserve_original": true,
+          "patterns": [
+            "^([^@]+)@",
+            "@(.+)$"
+          ]
+        },
+        "trailing_dot_strip": {
+          "type": "pattern_replace",
+          "pattern": "\\.+$",
+          "replacement": ""
+        }
+      },
+      "analyzer": {
+        "email_analyzer": {
+          "type": "custom",
+          "tokenizer": "keyword",
+          "char_filter": [
+            "defang_dot",
+            "defang_at"
+          ],
+          "filter": [
+            "lowercase",
+            "asciifolding",
+            "trim",
+            "email_parts",
+            "unique"
+          ]
+        },
+        "email_search_analyzer": {
+          "type": "custom",
+          "tokenizer": "keyword",
+          "char_filter": [
+            "defang_dot",
+            "defang_at"
+          ],
+          "filter": [
+            "lowercase",
+            "asciifolding",
+            "trim"
+          ]
+        },
+        "domain_analyzer": {
+          "type": "custom",
+          "tokenizer": "domain_hierarchy_tokenizer",
+          "char_filter": [
+            "defang_dot"
+          ],
+          "filter": [
+            "lowercase",
+            "asciifolding",
+            "trim",
+            "trailing_dot_strip"
+          ]
+        },
+        "domain_search_analyzer": {
+          "type": "custom",
+          "tokenizer": "keyword",
+          "char_filter": [
+            "defang_dot"
+          ],
+          "filter": [
+            "lowercase",
+            "asciifolding",
+            "trim",
+            "trailing_dot_strip"
+          ]
+        },
+        "ioc_text_analyzer": {
+          "type": "custom",
+          "tokenizer": "url_email_tokenizer",
+          "char_filter": [
+            "defang_dot",
+            "defang_at",
+            "defang_scheme"
+          ],
+          "filter": [
+            "lowercase",
+            "asciifolding"
+          ]
+        },
+        "content_analyzer": {
+          "type": "custom",
+          "tokenizer": "standard",
+          "filter": [
+            "lowercase",
+            "asciifolding"
+          ]
+        }
+      }
+    }
+  },
+  "mappings": {
+    "dynamic": "strict",
+    "date_detection": false,
+    "numeric_detection": false,
+    "_source": {
+      "enabled": true
+    },
+    "_meta": {
+      "schema_version": 1,
+      "owner": "sentinelforge",
+      "description": "Correlated breach or leak incidents that group findings and raw documents."
+    },
+    "properties": {
+      "breach_event_id": {
+        "type": "keyword",
+        "ignore_above": 64
+      },
+      "organization_id": {
+        "type": "keyword",
+        "ignore_above": 64
+      },
+      "name": {
+        "type": "text",
+        "analyzer": "content_analyzer",
+        "fields": {
+          "keyword": {
+            "type": "keyword",
+            "normalizer": "lowercase_normalizer",
+            "ignore_above": 256
+          }
+        }
+      },
+      "description": {
+        "type": "text",
+        "analyzer": "content_analyzer"
+      },
+      "status": {
+        "type": "keyword"
+      },
+      "severity": {
+        "type": "keyword"
+      },
+      "confidence": {
+        "type": "scaled_float",
+        "scaling_factor": 10000
+      },
+      "breach_date": {
+        "type": "date",
+        "format": "strict_date_optional_time||epoch_millis"
+      },
+      "disclosed_at": {
+        "type": "date",
+        "format": "strict_date_optional_time||epoch_millis"
+      },
+      "first_observed_at": {
+        "type": "date",
+        "format": "strict_date_optional_time||epoch_millis"
+      },
+      "last_observed_at": {
+        "type": "date",
+        "format": "strict_date_optional_time||epoch_millis"
+      },
+      "data_classes": {
+        "type": "keyword"
+      },
+      "record_count": {
+        "type": "long"
+      },
+      "affected_account_count": {
+        "type": "long"
+      },
+      "affected_domains": {
+        "type": "keyword",
+        "normalizer": "lowercase_normalizer",
+        "ignore_above": 253,
+        "fields": {
+          "tree": {
+            "type": "text",
+            "analyzer": "domain_analyzer",
+            "search_analyzer": "domain_search_analyzer"
+          }
+        }
+      },
+      "affected_email_domains": {
+        "type": "keyword",
+        "normalizer": "lowercase_normalizer",
+        "ignore_above": 253,
+        "fields": {
+          "tree": {
+            "type": "text",
+            "analyzer": "domain_analyzer",
+            "search_analyzer": "domain_search_analyzer"
+          }
+        }
+      },
+      "sample_affected_emails": {
+        "type": "keyword",
+        "normalizer": "lowercase_normalizer",
+        "ignore_above": 320,
+        "fields": {
+          "parts": {
+            "type": "text",
+            "analyzer": "email_analyzer",
+            "search_analyzer": "email_search_analyzer"
+          }
+        }
+      },
+      "threat_actor": {
+        "type": "object",
+        "dynamic": "strict",
+        "properties": {
+          "handle": {
+            "type": "keyword",
+            "normalizer": "lowercase_normalizer",
+            "ignore_above": 256,
+            "fields": {
+              "text": {
+                "type": "text",
+                "analyzer": "content_analyzer"
+              }
+            }
+          },
+          "attribution_confidence": {
+            "type": "scaled_float",
+            "scaling_factor": 10000
+          }
+        }
+      },
+      "external_refs": {
+        "type": "object",
+        "dynamic": "strict",
+        "properties": {
+          "hibp_breach_name": {
+            "type": "keyword",
+            "normalizer": "lowercase_normalizer",
+            "ignore_above": 256
+          },
+          "urls": {
+            "type": "keyword",
+            "ignore_above": 2048,
+            "fields": {
+              "text": {
+                "type": "text",
+                "analyzer": "ioc_text_analyzer"
+              }
+            }
+          }
+        }
+      },
+      "onion_hosts": {
+        "type": "keyword",
+        "normalizer": "lowercase_normalizer",
+        "ignore_above": 255,
+        "fields": {
+          "tree": {
+            "type": "text",
+            "analyzer": "domain_analyzer",
+            "search_analyzer": "domain_search_analyzer"
+          }
+        }
+      },
+      "iocs": {
+        "type": "nested",
+        "dynamic": "strict",
+        "properties": {
+          "type": {
+            "type": "keyword"
+          },
+          "value": {
+            "type": "keyword",
+            "normalizer": "lowercase_normalizer",
+            "ignore_above": 2048,
+            "fields": {
+              "text": {
+                "type": "text",
+                "analyzer": "ioc_text_analyzer"
+              }
+            }
+          },
+          "first_seen_at": {
+            "type": "date",
+            "format": "strict_date_optional_time||epoch_millis"
+          },
+          "last_seen_at": {
+            "type": "date",
+            "format": "strict_date_optional_time||epoch_millis"
+          },
+          "confidence": {
+            "type": "scaled_float",
+            "scaling_factor": 10000
+          }
+        }
+      },
+      "sources": {
+        "type": "object",
+        "dynamic": "strict",
+        "properties": {
+          "registry_entry_id": {
+            "type": "keyword",
+            "ignore_above": 64
+          },
+          "candidate_id": {
+            "type": "keyword",
+            "ignore_above": 64
+          },
+          "source_type": {
+            "type": "keyword"
+          },
+          "network_tier": {
+            "type": "keyword"
+          },
+          "canonical_url_or_handle": {
+            "type": "keyword",
+            "ignore_above": 2048,
+            "fields": {
+              "text": {
+                "type": "text",
+                "analyzer": "ioc_text_analyzer"
+              }
+            }
+          }
+        }
+      },
+      "finding_ids": {
+        "type": "keyword",
+        "ignore_above": 64
+      },
+      "raw_document_ids": {
+        "type": "keyword",
+        "ignore_above": 64
+      },
+      "created_at": {
+        "type": "date",
+        "format": "strict_date_optional_time||epoch_millis"
+      },
+      "updated_at": {
+        "type": "date",
+        "format": "strict_date_optional_time||epoch_millis"
+      }
+    }
+  }
+}
