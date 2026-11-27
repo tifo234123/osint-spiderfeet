@@ -1,0 +1,128 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  python-checks:
+    name: python (${{ matrix.package.path }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        package:
+          - { path: packages/shared, module: sentinelforge_shared }
+          - { path: apps/api, module: sentinelforge_api }
+          - { path: apps/worker, module: sentinelforge_worker }
+    defaults:
+      run:
+        working-directory: ${{ matrix.package.path }}
+    env:
+      APP_ENV: test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Sync
+        run: uv sync --extra dev
+      - name: Ruff check
+        run: uv run --extra dev ruff check .
+      - name: Ruff format
+        run: uv run --extra dev ruff format --check .
+      - name: Mypy
+        run: uv run --extra dev mypy ${{ matrix.package.module }}
+      - name: Pytest
+        run: uv run --extra dev pytest -q
+
+  model-id-gate:
+    name: no hard-coded model ids
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Model ids are configuration: they live in .env / .env.example and docs only,
+      # so a model bump never touches source. Tests use fake ids (test-model-a, ...).
+      - name: Grep source for model version strings
+        run: |
+          pattern='claude-(opus|sonnet|haiku|fable|instant|[0-9])[-a-z0-9.]*|gemini-[0-9a-z]+-[a-z0-9.-]+|gemini-pro|gpt-[0-9]|kimi-k[0-9]|moonshotai/|meta/llama|nvidia/nemotron|mistralai/|z-ai/'
+          if grep -rnEI "$pattern" apps packages infra \
+               --include='*.py' --include='*.ts' --include='*.tsx' --include='*.js' --include='*.mjs' \
+               --include='*.json' --include='*.toml' --include='*.yml' --include='*.yaml' \
+               --exclude-dir=node_modules --exclude-dir=.next --exclude-dir=.venv; then
+            echo "::error::hard-coded model id found; read it from LLM_* env instead"
+            exit 1
+          fi
+
+  web-checks:
+    name: web
+    runs-on: ubuntu-latest
+    env:
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @sentinelforge/web lint
+      - run: pnpm --filter @sentinelforge/web typecheck
+      - run: pnpm --filter @sentinelforge/web test
+      - run: pnpm --filter @sentinelforge/web build
+
+  secrets-and-pr-guard:
+    name: secrets & pr size
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: .gitleaks.toml
+      - name: PR size
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          changed=$(git diff --numstat "$BASE_SHA" "$HEAD_SHA" -- . ':(exclude)pnpm-lock.yaml' ':(exclude)**/uv.lock' \
+            | awk '$1 != "-" { total += $1 + $2 } END { print total + 0 }')
+          echo "changed lines (excluding lockfiles): $changed"
+          if [ "$changed" -gt 800 ]; then
+            echo "::warning::This PR changes $changed lines (> 800). Consider splitting it for review."
+          fi
+
+  compose-validate:
+    name: compose & images
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # env_file: ../.env must exist for compose to resolve the api and worker services.
+      - name: Materialize .env from the example
+        run: cp .env.example .env
+      - name: Validate compose file
+        run: docker compose -f infra/docker-compose.yml --env-file .env.example config -q
+      - uses: docker/setup-buildx-action@v3
+      - name: Build api image
+        run: docker build -f apps/api/Dockerfile -t sentinelforge/api:ci .
+      - name: Build worker image
+        run: docker build -f apps/worker/Dockerfile -t sentinelforge/worker:ci .
+      - name: Build web image
+        run: docker build -f apps/web/Dockerfile -t sentinelforge/web:ci .

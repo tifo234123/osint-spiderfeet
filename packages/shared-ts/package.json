@@ -1,0 +1,22 @@
+{
+  "name": "@sentinelforge/shared-ts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "TypeScript mirror of the wire models in packages/shared/sentinelforge_shared/schemas.py",
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "sideEffects": false,
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3"
+  }
+}

@@ -1,0 +1,189 @@
+"""FastAPI application: health probes, system status and the LLM provider surface."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from typing import Final
+
+from fastapi import FastAPI, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sentinelforge_shared.config import SharedSettings, get_settings
+from sentinelforge_shared.llm_router import LLMRouter
+from sentinelforge_shared.schemas import (
+    HealthLiveResponse,
+    HealthReadyResponse,
+    LLMProvidersResponse,
+    SystemStatusResponse,
+)
+
+from . import __version__
+from .logging import configure_logging, get_logger
+from .middleware import RequestContextMiddleware, install_error_handlers
+from .probes import (
+    CORE_CHECKS,
+    PROBE_TIMEOUT_SECONDS,
+    STATUS_CHECKS,
+    DependencyProbes,
+    ErrorSanitizer,
+    ProbeSet,
+    run_checks,
+)
+
+PLACEHOLDER_SECRET: Final = "change-me-in-production"  # noqa: S105 - the shipped placeholder
+SERVICE_NAME: Final = "api"
+
+log = get_logger(__name__)
+
+
+class UnsafeConfigurationError(RuntimeError):
+    pass
+
+
+def check_production_safety(settings: SharedSettings) -> None:
+    """Refuses a production boot on shipped placeholder credentials or wildcard CORS.
+
+    The message names the variables, never their values."""
+    if settings.app_env.strip().lower() != "production":
+        return
+    problems: list[str] = []
+    for variable, secret in (
+        ("POSTGRES_PASSWORD", settings.postgres_password),
+        ("MINIO_ROOT_PASSWORD", settings.minio_root_password),
+        ("TOR_CONTROL_PASSWORD", settings.tor_control_password),
+    ):
+        if secret is not None and secret.get_secret_value().strip().lower() == PLACEHOLDER_SECRET:
+            problems.append(f"{variable} is still the placeholder value")
+    if PLACEHOLDER_SECRET in settings.database_url.lower():
+        problems.append("DATABASE_URL embeds the placeholder password")
+    if "*" in settings.cors_origin_list:
+        problems.append("CORS_ORIGINS must not contain '*'")
+    if problems:
+        raise UnsafeConfigurationError(
+            "refusing to start with APP_ENV=production: " + "; ".join(problems)
+        )
+
+
+def _version(settings: SharedSettings) -> str:
+    return settings.app_version.strip() or "0.0.0"
+
+
+def create_app(
+    settings: SharedSettings | None = None,
+    *,
+    probes: ProbeSet | None = None,
+    probe_timeout: float = PROBE_TIMEOUT_SECONDS,
+) -> FastAPI:
+    settings = settings or get_settings()
+    configure_logging(settings.log_level)
+    sanitize = ErrorSanitizer(settings)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        check_production_safety(settings)
+        active = probes if probes is not None else DependencyProbes(settings, timeout=probe_timeout)
+        app.state.probes = active
+        app.state.started_at = datetime.now(UTC)
+        await _ensure_evidence_bucket(active, settings, sanitize, probe_timeout)
+        router = LLMRouter(settings=settings)
+        app.state.llm_router = router
+        log.info(
+            "api_started",
+            version=_version(settings),
+            environment=settings.app_env,
+            configured_providers=[
+                p.provider for p in settings.provider_summaries() if p.configured
+            ],
+        )
+        try:
+            yield
+        finally:
+            await router.aclose()
+            await active.aclose()
+
+    app = FastAPI(
+        title="SentinelForge API",
+        version=__version__,
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    app.state.sanitize = sanitize
+    app.state.probe_timeout = probe_timeout
+
+    install_error_handlers(app)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=settings.cors_origin_list,
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-Request-ID"],
+        expose_headers=["X-Request-ID"],
+    )
+    app.add_middleware(RequestContextMiddleware)
+
+    @app.get("/health/live", response_model=HealthLiveResponse, tags=["health"])
+    async def health_live() -> HealthLiveResponse:
+        return HealthLiveResponse(service=SERVICE_NAME, version=_version(settings))
+
+    @app.get(
+        "/health/ready",
+        response_model=HealthReadyResponse,
+        responses={503: {"model": HealthReadyResponse}},
+        tags=["health"],
+    )
+    async def health_ready(request: Request) -> JSONResponse:
+        checks = await run_checks(
+            request.app.state.probes, CORE_CHECKS, timeout_s=probe_timeout, sanitize=sanitize
+        )
+        ready = all(check.status == "ok" for check in checks.values())
+        body = HealthReadyResponse(
+            status="ready" if ready else "degraded",
+            checks=checks,
+            timestamp=datetime.now(UTC),
+        )
+        return JSONResponse(body.model_dump(mode="json"), status_code=200 if ready else 503)
+
+    @app.get("/api/v1/system/status", response_model=SystemStatusResponse, tags=["system"])
+    async def system_status(request: Request) -> SystemStatusResponse:
+        checks = await run_checks(
+            request.app.state.probes, STATUS_CHECKS, timeout_s=probe_timeout, sanitize=sanitize
+        )
+        healthy = all(check.status == "ok" for check in checks.values())
+        return SystemStatusResponse(
+            service=SERVICE_NAME,
+            version=_version(settings),
+            environment=settings.app_env.strip() or "development",
+            status="ok" if healthy else "degraded",
+            checks=checks,
+            llm=settings.llm_providers_response(),
+            timestamp=datetime.now(UTC),
+        )
+
+    @app.get("/api/v1/llm/providers", response_model=LLMProvidersResponse, tags=["llm"])
+    async def llm_providers() -> LLMProvidersResponse:
+        return settings.llm_providers_response()
+
+    return app
+
+
+async def _ensure_evidence_bucket(
+    probes: ProbeSet, settings: SharedSettings, sanitize: ErrorSanitizer, timeout_s: float
+) -> None:
+    """Startup continues on failure: ``/health/ready`` then reports the MinIO error."""
+    try:
+        created = await asyncio.wait_for(probes.ensure_evidence_bucket(), timeout=timeout_s)
+    except Exception as exc:
+        detail = f"timeout after {timeout_s}s" if isinstance(exc, TimeoutError) else None
+        log.warning(
+            "evidence_bucket_unavailable",
+            bucket=settings.minio_bucket_evidence,
+            detail=detail or sanitize.describe(exc),
+        )
+        return
+    log.info("evidence_bucket_ready", bucket=settings.minio_bucket_evidence, created=created)
+
+
+app = create_app()

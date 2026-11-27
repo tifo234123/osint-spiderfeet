@@ -1,0 +1,42 @@
+# Used by `make secrets` (gitleaks detect --no-git --source . --config .gitleaks.toml)
+# and by the CI secrets job. Extends the upstream rule set; never weakens it.
+
+title = "SentinelForge gitleaks config"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "nvidia-nim-api-key"
+description = "NVIDIA NIM / build.nvidia.com API key"
+regex = '''nvapi-[A-Za-z0-9_-]{20,}'''
+keywords = ["nvapi-"]
+tags = ["key", "nvidia", "llm"]
+
+[[allowlists]]
+description = "Local gitignored env file, the synthetic breach fixture, untracked build output and shipped placeholder"
+paths = [
+  # The developer's real .env is gitignored and must hold real keys; it is never committed.
+  '''^(\./)?\.env$''',
+  # Fully synthetic corpus: FAKEHASH placeholders and RFC 2606 / RFC 5737 values only.
+  '''(^|/)packages/shared/fixtures/synthetic_breach_sample\.json$''',
+  # Untracked install and build output. `--no-git` walks the working tree, and these
+  # directories hold third-party test vectors that are not ours to fix.
+  '''(^|/)node_modules/''',
+  '''(^|/)\.next/''',
+  '''(^|/)\.venv[^/]*/''',
+  '''(^|/)__pycache__/''',
+]
+regexes = [
+  '''change-me-in-production''',
+]
+
+[[allowlists]]
+description = "Marked fake test credentials inside unit test suites only"
+condition = "AND"
+paths = [
+  '''(^|/)(tests|__tests__)/''',
+]
+regexes = [
+  '''DO-NOT-LEAK''',
+]

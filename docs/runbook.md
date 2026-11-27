@@ -1,0 +1,206 @@
+# SENTINELFORGE operator runbook
+
+How to set up, boot, check, test, troubleshoot and roll back a SENTINELFORGE stack. Architecture is in [ADR-001](adr/ADR-001-monorepo-and-architecture.md); the exact shape of every endpoint quoted here is in [the PR-01 contracts](contracts/pr-01-contracts.md).
+
+Every task has the same name on both platforms: `make <target>` on Linux/macOS, `./make.ps1 <target>` in Windows PowerShell. This runbook writes `make <target>`; on Windows read it as `./make.ps1 <target>`.
+
+> Scope reminder: this platform monitors the exposure of the organization that operates it. Do not configure it to collect data about third parties, never authenticate with a credential it finds, and never buy or download dumps from a seller. If a task you are asked to do needs any of these, stop and escalate.
+
+## 1. Prerequisites
+
+| Tool | Version | Check |
+|---|---|---|
+| Docker Engine / Docker Desktop | 24+ with Compose v2 | `docker --version`, `docker compose version` |
+| Node.js | ≥ 20.11 (`package.json` `engines`) | `node --version` |
+| pnpm | 9.15.9 (pinned in `package.json`; `corepack enable` activates it) | `pnpm --version` |
+| uv | current | `uv --version` |
+| gitleaks | 8.x | `gitleaks version` |
+| make | GNU make (Linux/macOS only) | `make --version` |
+
+`make doctor` prints every version above except gitleaks in one go.
+
+**Windows specifics.** Use PowerShell 5.1 or 7. If scripts are blocked, allow them for this session only: `Set-ExecutionPolicy -Scope Process Bypass`. Docker Desktop must use the WSL 2 backend. Clone with `git config core.autocrlf input` (or `false`) so shell entrypoints copied into Linux images keep LF line endings — a CRLF entrypoint fails with `exec format error` or `/bin/sh^M: not found`.
+
+## 2. First-time setup
+
+```bash
+git clone <repo-url> sentinelforge && cd sentinelforge
+cp .env.example .env          # Windows: Copy-Item .env.example .env
+corepack enable
+pnpm install
+```
+
+Then edit `.env`:
+
+1. Replace every `change-me-in-production` (`POSTGRES_PASSWORD`, `MINIO_ROOT_PASSWORD`, `TOR_CONTROL_PASSWORD`) and keep `DATABASE_URL` in sync with `POSTGRES_PASSWORD`. Generate values with `openssl rand -base64 24` (Windows: `[Convert]::ToBase64String((1..24 | % { Get-Random -Max 256 }))`). With `APP_ENV=production` the api and worker refuse to start on a placeholder.
+2. LLM keys are optional for booting. Fill whichever you have: `ANTHROPIC_API_KEY`, `NVIDIA_API_KEY` (and `NVIDIA_API_BASE_URL` if you run a self-hosted NIM), `GEMINI_API_KEY`.
+3. Model ids are set **only** here, in `LLM_<ROLE>_MODEL` and `LLM_FALLBACK_<PROVIDER>_MODEL`. Never put a model id in code.
+
+`.env` is gitignored. Never paste it into an issue, PR, chat or log; share `.env.example` diffs instead.
+
+## 3. Booting the stack
+
+```bash
+make up       # docker compose up -d --build --wait  — returns when every service is healthy
+make ps       # state and health of each service
+make logs     # follow all logs (Ctrl+C to stop following; the stack keeps running)
+make migrate  # alembic upgrade head (from the first PR that adds a table)
+make seed     # load the synthetic seed corpus (never real breach data)
+make down     # stop, keep data volumes
+```
+
+`make up` fails if any service is not healthy before Compose's wait timeout; run `make ps` to see which, then section 6.
+
+| Service | URL (host) |
+|---|---|
+| Web UI | http://localhost:3000 |
+| API | http://localhost:8000 — OpenAPI at http://localhost:8000/docs |
+| MinIO console | http://localhost:9001 (login `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD`) |
+| Postgres | `localhost:5432` |
+| Redis | `localhost:6379` |
+
+Every port is bound to `127.0.0.1`. Do not change that to `0.0.0.0`; expose the stack only behind a TLS reverse proxy with authentication.
+
+## 4. Checking health
+
+```bash
+curl -s  localhost:8000/health/live
+curl -si localhost:8000/health/ready
+curl -s  localhost:8000/api/v1/system/status | jq
+curl -s  localhost:8000/api/v1/llm/providers | jq
+```
+
+Windows PowerShell (`curl` is an alias for `Invoke-WebRequest` in 5.1; use `curl.exe` or):
+
+```powershell
+Invoke-RestMethod http://localhost:8000/health/live
+(Invoke-WebRequest http://localhost:8000/health/ready -SkipHttpErrorCheck).StatusCode   # PowerShell 7
+Invoke-RestMethod http://localhost:8000/api/v1/system/status | ConvertTo-Json -Depth 6
+```
+
+How to read them:
+
+| Endpoint | Healthy | Unhealthy means |
+|---|---|---|
+| `/health/live` | 200 `{"status":"ok",...}` | no answer: the api process is down or wedged — `make logs`, look at `api` |
+| `/health/ready` | 200, `"status":"ready"` | 503 `"degraded"`: look at which `checks.<name>.status` is `"error"` or `"unconfigured"` and its `detail` string, then section 6.2–6.4 |
+| `/api/v1/system/status` | `"status":"ok"` | `checks.worker.status` `"error"` → worker down (section 6.6); any other `checks.*` error → same as readiness |
+| `/api/v1/llm/providers` | the providers you expect have `"configured": true` | `false` → key missing or empty in `.env`; roles bound to an unconfigured provider are highlighted in the web dashboard and will fail until a key is set |
+
+None of these endpoints ever return a key. If you see anything resembling a secret in a response, treat it as an incident: rotate the key, then file a bug.
+
+## 5. Tests, lint, typecheck, secret scan
+
+```bash
+make test         # test-api, test-worker, test-shared, test-web
+make test-api     # one suite (also test-worker, test-shared, test-web)
+make lint         # ruff over api, worker, shared; eslint over web
+make typecheck    # mypy over sentinelforge_api; tsc over web
+make fmt          # ruff format + prettier (writes files)
+make secrets      # gitleaks over the working tree, redacted output
+```
+
+Python suites run on the host through `uv` and must not require the stack. Suites that need a live datastore read `TEST_DATABASE_URL` / `TEST_REDIS_URL` and skip when unset; point them at the compose services from the host:
+
+```bash
+export TEST_DATABASE_URL=postgresql+asyncpg://sentinelforge:<password>@localhost:5432/sentinelforge
+export TEST_REDIS_URL=redis://localhost:6379/15
+```
+
+(PowerShell: `$env:TEST_DATABASE_URL = "..."`.) Run `pytest -rs` inside a package to see which tests skipped — a green run with skipped integration tests has not proved them.
+
+Before every PR: `make test`, `make lint`, `make typecheck`, `make secrets` all green, and paste their real output into the PR template's Evidence section.
+
+**If `make secrets` finds something:** do not commit. Remove the value, move it to `.env`, and if it was ever pushed anywhere, rotate it — deleting a commit does not un-leak a key.
+
+## 6. Troubleshooting
+
+Start every investigation with `make ps` and `make logs`. To follow one service: `docker compose -f infra/docker-compose.yml --env-file .env --project-name sentinelforge logs -f api` (Windows: same command). Below, `dc` abbreviates `docker compose -f infra/docker-compose.yml --env-file .env --project-name sentinelforge`.
+
+### 6.1 Docker
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `Cannot connect to the Docker daemon` / `pipe/docker_engine` not found | Docker not running | start Docker Desktop / `sudo systemctl start docker` |
+| `port is already allocated` on 5432/6379/8000/3000/9000/9001 | a local Postgres/Redis or another stack | stop it, or change `POSTGRES_PORT`/`API_PORT`/`WEB_PORT` in `.env` (redis and minio ports are fixed in compose) |
+| `make up` returns `dependency failed to start: container ... is unhealthy` | a healthcheck never passed | `dc ps` to find it, `dc logs <service>` |
+| build fails at `pnpm install` / `uv sync` | network or lockfile drift | `make build` again; if the lockfile changed, run `pnpm install` / `uv lock` locally and commit it |
+| `exec format error`, `/bin/sh^M` | CRLF line endings on Windows | section 1, re-clone or `git add --renormalize .` |
+| disk full | old images and build cache | `docker system df`, then `docker builder prune` (does not touch volumes) |
+
+### 6.2 Postgres
+
+- `checks.postgres.detail` contains `password authentication failed`: `POSTGRES_PASSWORD` and the password inside `DATABASE_URL` differ, **or** the volume was initialized with an older password (Postgres only reads `POSTGRES_PASSWORD` on first init). Either set `.env` back to the old password, or — **destroys all data** — `dc down -v` and `make up`.
+- `connection refused` / timeout: `dc ps postgres`; `dc logs postgres`. Check from inside: `dc exec postgres pg_isready -U sentinelforge`.
+- `database "sentinelforge" does not exist`: `POSTGRES_DB` changed after first init; same remedy as the password case.
+- Open a shell: `dc exec postgres psql -U sentinelforge -d sentinelforge`.
+- Migration fails on `make migrate`: the api log has the Alembic traceback. Do not edit an applied migration; write a new one.
+
+### 6.3 Redis
+
+- `dc exec redis redis-cli ping` → `PONG` expected.
+- Celery tasks enqueued but never run: check the worker (6.6), then the queue length: `dc exec redis redis-cli -n 1 llen celery`.
+- Never run `FLUSHALL`. Databases are fixed: `0` api cache, `1` Celery broker, `2` Celery results. Flushing `1` drops queued jobs.
+
+### 6.4 MinIO
+
+- `checks.minio.detail` with `does not exist`: the evidence bucket is missing. The api creates it at startup; restart the api (`dc restart api`) and read its log for the creation error.
+- `InvalidAccessKeyId` / `SignatureDoesNotMatch`: `MINIO_ROOT_USER`/`MINIO_ROOT_PASSWORD` changed after the volume was initialized. Restore the old values, or wipe (`dc down -v`, **destroys evidence**).
+- `MINIO_ENDPOINT` must be `minio:9000` inside compose (no scheme), `localhost:9000` from the host; `MINIO_SECURE=false` locally.
+- Inspect: `dc exec minio curl -sf http://127.0.0.1:9000/minio/health/live`, or use the console on :9001.
+- Evidence objects are immutable. Never delete or overwrite one by hand; reports and findings cite them by hash.
+
+### 6.5 LLM providers
+
+- `configured: false` in `/api/v1/llm/providers`: the key is empty or missing in `.env`, or the container was started before you set it. `dc up -d api worker` re-creates them with the new env (`restart` does **not** re-read `.env`).
+- The api or worker exits at startup naming an `LLM_*` variable: a role has an unknown provider (`anthropic`, `nvidia`, `gemini` only) or effort (`low`, `medium`, `high`), or an empty model. Fix the value in `.env`.
+- NVIDIA NIM: `NVIDIA_API_BASE_URL` must end in `/v1` and be reachable **from the worker container**, not just the host — `dc exec worker python -c "import urllib.request; print(urllib.request.urlopen('<base-url>/models', timeout=5).status)"` (expect 200 or 401; a 401 means the network path works). For a NIM running on the host, use `http://host.docker.internal:<port>/v1` (Docker Desktop; on Linux add `extra_hosts: ["host.docker.internal:host-gateway"]`).
+- 401/403 from a provider: the key is wrong or revoked; the router marks that provider unavailable until the process restarts. Fix the key and `dc up -d api worker`.
+- 429 or 5xx: the router retries `LLM_MAX_RETRIES` times then falls back along `LLM_FALLBACK_CHAIN`. Persistent fallback shows as `fallback_depth > 0` on derived rows.
+- `LLMBudgetExceeded`: month-to-date spend reached `LLM_MONTHLY_COST_CAP_USD`. Raising it is a deliberate decision by whoever owns the budget, not a fix.
+- Never test a key by pasting it into a command that is logged or into a chat. Check it with the endpoint above, which reports only `configured`.
+
+### 6.6 Worker
+
+- `checks.worker.status: "error"` in system status: `dc ps worker`, `dc logs worker`. Common causes: broker URL wrong (`CELERY_BROKER_URL` must point at `redis:6379/1`), import error at boot (the traceback is the first thing in the log).
+- Ping directly: `dc exec worker celery -A sentinelforge_worker.celery_app inspect ping`.
+
+### 6.7 Web
+
+- Blank page or network errors in the browser console: `NEXT_PUBLIC_API_BASE_URL` must be the api as the **browser** sees it (`http://localhost:8000`); server components use `API_INTERNAL_URL` (`http://api:8000`). `NEXT_PUBLIC_*` is baked in at build time — after changing it, `make build && make up`.
+- CORS errors: add the web origin to `CORS_ORIGINS` (comma-separated, never `*` in production), then `dc up -d api`.
+
+## 7. Rollback
+
+Decide first whether the bad change touched the database schema. The PR's **Migrations** section says so.
+
+**Code-only change (no migration):**
+
+```bash
+git revert <merge-commit-sha>        # on a branch; open a PR with the revert
+make build && make up
+curl -si localhost:8000/health/ready # expect 200
+```
+
+**Change with a migration:**
+
+```bash
+make down                                                          # stop writers first
+dc run --rm api alembic downgrade <revision-before-the-PR>         # from the PR's Migrations section
+git revert <merge-commit-sha>
+make build && make up
+dc exec -T api alembic current                                     # must print <revision-before-the-PR>
+```
+
+Take a backup before any downgrade that drops a column or table:
+
+```bash
+dc exec -T postgres pg_dump -U sentinelforge -Fc sentinelforge > backup-$(date +%Y%m%d-%H%M%S).dump
+# restore:  dc exec -T postgres pg_restore -U sentinelforge -d sentinelforge --clean < backup-....dump
+```
+
+**Configuration change (e.g. a model id or provider in `.env`):** restore the previous `.env` value, then `dc up -d api worker`. No rebuild needed — that is the point of keeping model ids out of code.
+
+**Full local reset (destroys every volume: database, queue, evidence):** `make clean && make up`. Never run this on a stack holding real evidence; evidence objects are the audit trail for every finding.
+
+After any rollback: run the section 4 checks and `make test`, and record what was rolled back and why in the PR or incident note.

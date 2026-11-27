@@ -1,0 +1,43 @@
+@import "tailwindcss";
+
+@theme {
+  --color-void: #070b12;
+  --color-panel: #0d1320;
+  --color-panel-raised: #111a2b;
+  --color-line: #1c2638;
+  --color-line-strong: #2a374f;
+  --color-ink: #e6ebf2;
+  --color-ink-muted: #8a97ab;
+  --color-ink-faint: #5a667a;
+  --color-signal-ok: #34d399;
+  --color-signal-warn: #fbbf24;
+  --color-signal-down: #fb7185;
+  --color-signal-idle: #64748b;
+  --font-sans: "Inter", "Segoe UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono:
+    "JetBrains Mono", "Cascadia Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  background: var(--color-void);
+  color: var(--color-ink);
+  font-feature-settings: "ss01", "cv11";
+}
+
+::selection {
+  background: color-mix(in oklab, var(--color-signal-ok) 30%, transparent);
+}
+
+:focus-visible {
+  outline: 1px solid var(--color-signal-ok);
+  outline-offset: 2px;
+}
+
+.telemetry {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}

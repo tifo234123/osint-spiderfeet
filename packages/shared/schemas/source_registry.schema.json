@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://sentinelforge.local/schemas/source_registry.schema.json",
+  "title": "SentinelForge Source Registry",
+  "description": "Scout-discovered source candidates and the human-approved operational source registry. Defensive monitoring of an authorized organization's own domains, emails and keywords only.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "candidates", "entries"],
+  "properties": {
+    "schema_version": { "const": "1.0.0" },
+    "candidates": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/SourceCandidate" }
+    },
+    "entries": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/SourceRegistryEntry" }
+    }
+  },
+  "$defs": {
+    "SourceType": {
+      "type": "string",
+      "enum": [
+        "paste_site",
+        "breach_forum",
+        "leak_forum",
+        "market_listing",
+        "telegram_channel",
+        "hibp_feed",
+        "local_corpus"
+      ]
+    },
+    "NetworkTier": {
+      "type": "string",
+      "enum": ["clearnet", "tor_onion", "telegram_mtproto", "local"]
+    },
+    "CandidateStatus": {
+      "type": "string",
+      "enum": ["discovered", "pending_review", "approved", "rejected", "quarantined"]
+    },
+    "DiscoveredVia": {
+      "type": "string",
+      "enum": ["query", "link_graph", "seed"]
+    },
+    "UnitScore": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1
+    },
+    "SourceCandidate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "source_type",
+        "network_tier",
+        "canonical_url_or_handle",
+        "discovered_via",
+        "discovery_query",
+        "reasoning",
+        "watch_term_hit_rate",
+        "freshness_score",
+        "link_centrality_score",
+        "composite_score",
+        "admission_threshold",
+        "auto_scrape_eligible",
+        "status",
+        "tor_circuit_isolation_required",
+        "evidence_doc_ids",
+        "discovered_at"
+      ],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "source_type": { "$ref": "#/$defs/SourceType" },
+        "network_tier": { "$ref": "#/$defs/NetworkTier" },
+        "canonical_url_or_handle": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "\\S" },
+        "discovered_via": { "$ref": "#/$defs/DiscoveredVia" },
+        "discovery_query": {
+          "description": "The defensive monitoring query that surfaced the candidate; null when discovered_via is link_graph or seed.",
+          "type": ["string", "null"],
+          "maxLength": 1024
+        },
+        "reasoning": {
+          "description": "Model rationale for the candidate, persisted verbatim for audit.",
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 8000,
+          "pattern": "\\S"
+        },
+        "watch_term_hit_rate": { "$ref": "#/$defs/UnitScore" },
+        "freshness_score": { "$ref": "#/$defs/UnitScore" },
+        "link_centrality_score": { "$ref": "#/$defs/UnitScore" },
+        "composite_score": { "$ref": "#/$defs/UnitScore" },
+        "admission_threshold": { "const": 0.5 },
+        "auto_scrape_eligible": { "type": "boolean" },
+        "status": { "$ref": "#/$defs/CandidateStatus" },
+        "tor_circuit_isolation_required": { "type": "boolean" },
+        "evidence_doc_ids": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "discovered_at": { "type": "string", "format": "date-time" }
+      },
+      "allOf": [
+        {
+          "description": "Below the admission threshold a candidate is never eligible for automatic scraping and cannot be approved.",
+          "if": {
+            "properties": { "composite_score": { "exclusiveMaximum": 0.5 } },
+            "required": ["composite_score"]
+          },
+          "then": {
+            "properties": {
+              "auto_scrape_eligible": { "const": false },
+              "status": { "enum": ["discovered", "pending_review", "rejected", "quarantined"] }
+            }
+          }
+        },
+        {
+          "description": "Eligibility for scraping is granted only by a human approval, never by the score alone.",
+          "if": {
+            "properties": { "status": { "not": { "const": "approved" } } },
+            "required": ["status"]
+          },
+          "then": {
+            "properties": { "auto_scrape_eligible": { "const": false } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "discovered_via": { "const": "query" } },
+            "required": ["discovered_via"]
+          },
+          "then": {
+            "properties": { "discovery_query": { "type": "string", "minLength": 1, "pattern": "\\S" } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "network_tier": { "const": "tor_onion" } },
+            "required": ["network_tier"]
+          },
+          "then": {
+            "properties": { "tor_circuit_isolation_required": { "const": true } }
+          }
+        }
+      ]
+    },
+    "SourceRegistryEntry": {
+      "description": "An approved, operational source. Created only from a SourceCandidate that a human reviewer approved.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "candidate_id",
+        "source_type",
+        "network_tier",
+        "canonical_url_or_handle",
+        "composite_score",
+        "approved_by",
+        "approved_at",
+        "tor_circuit_isolation_required",
+        "politeness_delay_seconds",
+        "max_circuits_per_source",
+        "clearnet_fallback_allowed",
+        "enabled",
+        "last_crawled_at"
+      ],
+      "properties": {
+        "id": { "type": "string", "format": "uuid" },
+        "candidate_id": { "type": "string", "format": "uuid" },
+        "source_type": { "$ref": "#/$defs/SourceType" },
+        "network_tier": { "$ref": "#/$defs/NetworkTier" },
+        "canonical_url_or_handle": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "\\S" },
+        "composite_score": {
+          "description": "Score at approval time; the registry never holds a source below the admission threshold.",
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 1
+        },
+        "approved_by": { "type": "string", "minLength": 1, "pattern": "\\S" },
+        "approved_at": { "type": "string", "format": "date-time" },
+        "tor_circuit_isolation_required": { "type": "boolean" },
+        "politeness_delay_seconds": {
+          "description": "Minimum delay between two requests to this source.",
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400
+        },
+        "max_circuits_per_source": {
+          "description": "Upper bound on concurrent Tor circuits for this source; 0 for sources not reached over Tor.",
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 8
+        },
+        "clearnet_fallback_allowed": { "type": "boolean" },
+        "enabled": { "type": "boolean" },
+        "last_crawled_at": { "type": ["string", "null"], "format": "date-time" }
+      },
+      "allOf": [
+        {
+          "description": "An onion service has no clearnet address, and per-source isolation is mandatory on Tor.",
+          "if": {
+            "properties": { "network_tier": { "const": "tor_onion" } },
+            "required": ["network_tier"]
+          },
+          "then": {
+            "properties": {
+              "clearnet_fallback_allowed": { "const": false },
+              "tor_circuit_isolation_required": { "const": true },
+              "max_circuits_per_source": { "minimum": 1 }
+            }
+          }
+        },
+        {
+          "description": "Clearnet fallback only applies to clearnet sources that are normally fetched through Tor.",
+          "if": {
+            "properties": { "network_tier": { "enum": ["telegram_mtproto", "local"] } },
+            "required": ["network_tier"]
+          },
+          "then": {
+            "properties": {
+              "clearnet_fallback_allowed": { "const": false },
+              "max_circuits_per_source": { "const": 0 }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

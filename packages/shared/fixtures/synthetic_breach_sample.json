@@ -1,0 +1,133 @@
+{
+  "_meta": {
+    "synthetic": true,
+    "description": "Fully synthetic breach-dump corpus for unit tests. Addresses use RFC 2606 reserved domains, phone numbers use the 555-01xx fictional range, IPs use RFC 5737 documentation blocks, and every hash is a FAKEHASH placeholder.",
+    "offsets": "Unicode code points into documents[].content, half-open [start, end)"
+  },
+  "documents": [
+    {
+      "document_id": "evd-synth-0001",
+      "source_type": "paste_site",
+      "network": "clearnet",
+      "collected_at": "2026-10-02T08:14:00Z",
+      "content": "== SYNTHETIC TEST DUMP: acme-widgets forum export (not real data) ==\nemail:hash:username\nalice.tester@example.com:FAKEHASH-0000000000000000000000000000000a:alice_t\nbob.sample@example.com:FAKEHASH-0000000000000000000000000000000b:bobsample\ncarol.demo@example.org:FAKEHASH-0000000000000000000000000000000c:carol_d\n-- end of synthetic export --\n",
+      "content_sha256": "c304950dbdf86583bc55e8178acd4dbdd7a7c3be267818270a144fd71b5d78a3"
+    },
+    {
+      "document_id": "evd-synth-0002",
+      "source_type": "tor_forum",
+      "network": "tor",
+      "collected_at": "2026-10-05T21:40:00Z",
+      "content": "[SYNTHETIC] thread: selling combo list for example.org staff portal\nsample rows:\ndave.fixture@example.org | phone +1-555-0100 | ip 192.0.2.17\nerin.mock@example.org | phone +1-555-0199 | ip 198.51.100.23\nposter claims full list covers the whole example.org domain\n",
+      "content_sha256": "5a6305e98c7a16d89f4ed342976556a2f2e6015dba779b1b674db788c76344d2"
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "fnd-synth-0001",
+      "source_type": "paste_site",
+      "affected_email_or_domain": "alice.tester@example.com",
+      "data_classes": [
+        "email_address",
+        "password_hash",
+        "username"
+      ],
+      "confidence": 0.92,
+      "evidence_spans": [
+        {
+          "document_id": "evd-synth-0001",
+          "start_char": 89,
+          "end_char": 163,
+          "excerpt_sha256": "3076af465ea31dcd3549097b162791a035ffbbe19450d41c48937822c759cf4e"
+        }
+      ],
+      "discovered_at": "2026-10-02T09:00:00Z"
+    },
+    {
+      "finding_id": "fnd-synth-0002",
+      "source_type": "paste_site",
+      "affected_email_or_domain": "bob.sample@example.com",
+      "data_classes": [
+        "email_address",
+        "password_hash",
+        "username"
+      ],
+      "confidence": 0.9,
+      "evidence_spans": [
+        {
+          "document_id": "evd-synth-0001",
+          "start_char": 164,
+          "end_char": 238,
+          "excerpt_sha256": "a1e69199de3b8522eb7ed3daa7be60a6dd557520bce5e010f34948101a71783d"
+        }
+      ],
+      "discovered_at": "2026-10-02T09:00:00Z"
+    },
+    {
+      "finding_id": "fnd-synth-0003",
+      "source_type": "paste_site",
+      "affected_email_or_domain": "carol.demo@example.org",
+      "data_classes": [
+        "email_address",
+        "password_hash",
+        "username"
+      ],
+      "confidence": 0.88,
+      "evidence_spans": [
+        {
+          "document_id": "evd-synth-0001",
+          "start_char": 239,
+          "end_char": 311,
+          "excerpt_sha256": "f42af936314cb2fdc5b7225ada0058af0be994e15414d4d9d759458e1cb69112"
+        }
+      ],
+      "discovered_at": "2026-10-02T09:00:00Z"
+    },
+    {
+      "finding_id": "fnd-synth-0004",
+      "source_type": "tor_forum",
+      "affected_email_or_domain": "dave.fixture@example.org",
+      "data_classes": [
+        "email_address",
+        "phone_number",
+        "ip_address"
+      ],
+      "confidence": 0.74,
+      "evidence_spans": [
+        {
+          "document_id": "evd-synth-0002",
+          "start_char": 81,
+          "end_char": 141,
+          "excerpt_sha256": "36acd4ce8c4edadc940401672b7c6c17ede2317757ee823a0326baa91ec90b9e"
+        }
+      ],
+      "discovered_at": "2026-10-05T22:10:00Z"
+    },
+    {
+      "finding_id": "fnd-synth-0005",
+      "source_type": "tor_forum",
+      "affected_email_or_domain": "example.org",
+      "data_classes": [
+        "email_address",
+        "phone_number",
+        "ip_address"
+      ],
+      "confidence": 0.55,
+      "evidence_spans": [
+        {
+          "document_id": "evd-synth-0002",
+          "start_char": 20,
+          "end_char": 67,
+          "excerpt_sha256": "6bddf06e45c0e78433662647deb4a292392bba3063c2ac0811fca15edefbe1b4"
+        },
+        {
+          "document_id": "evd-synth-0002",
+          "start_char": 217,
+          "end_char": 262,
+          "excerpt_sha256": "eb36374b2ae719224f297405ef9beccc1080341fc562b94948a9eb668779782c"
+        }
+      ],
+      "discovered_at": "2026-10-05T22:10:00Z"
+    }
+  ]
+}
