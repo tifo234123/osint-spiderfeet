@@ -27,6 +27,8 @@ _SECRET_FIELDS: Final = (
     "nvidia_api_key",
     "gemini_api_key",
     "tor_control_password",
+    "hibp_api_key",
+    "password_hmac_key",
 )
 _PROVIDER_IDS: Final = frozenset(p.value for p in LLMProvider)
 _EFFORT_IDS: Final = frozenset(e.value for e in Effort)
@@ -138,6 +140,15 @@ class SharedSettings(BaseSettings):
     tor_max_circuits_per_source: int = Field(default=3, ge=1)
     tor_circuit_cooldown_seconds: int = Field(default=60, ge=0)
 
+    # breach ingestion
+    hibp_api_key: SecretStr | None = None
+    hibp_user_agent: str = "SentinelForge/0.1 (defensive-security-monitor)"
+    hibp_rate_limit_seconds: float = Field(default=1.6, ge=0.0)
+    breach_cache_ttl_seconds: int = Field(default=900, ge=0)
+    breach_lookup_timeout_seconds: float = Field(default=12.0, gt=0)
+    password_hmac_key: SecretStr | None = None
+    corpus_import_allowed_roots: str = "/tmp/sentinelforge-imports"  # noqa: S108
+
     @field_validator(*_SECRET_FIELDS, mode="before")
     @classmethod
     def _blank_secret_is_unset(cls, value: Any) -> Any:
@@ -209,6 +220,12 @@ class SharedSettings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def corpus_import_allowed_root_list(self) -> list[str]:
+        return [
+            root.strip() for root in self.corpus_import_allowed_roots.split(",") if root.strip()
+        ]
 
     def role_binding(self, role: Role | str) -> RoleBinding:
         role = Role(role)

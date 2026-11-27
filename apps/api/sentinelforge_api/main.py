@@ -1,4 +1,4 @@
-"""FastAPI application: health probes, system status and the LLM provider surface."""
+"""FastAPI application: health probes, system status, the LLM provider surface and breach lookup."""
 
 from __future__ import annotations
 
@@ -26,6 +26,8 @@ from sentinelforge_shared.schemas import (
 from sentinelforge_shared.tor import CircuitManager, check_tor_health
 
 from . import __version__
+from .breaches.router import router as breaches_router
+from .breaches.service import BreachLookupService
 from .logging import configure_logging, get_logger
 from .middleware import RequestContextMiddleware, install_error_handlers
 from .probes import (
@@ -61,6 +63,7 @@ def check_production_safety(settings: SharedSettings) -> None:
         ("POSTGRES_PASSWORD", settings.postgres_password),
         ("MINIO_ROOT_PASSWORD", settings.minio_root_password),
         ("TOR_CONTROL_PASSWORD", settings.tor_control_password),
+        ("PASSWORD_HMAC_KEY", settings.password_hmac_key),
     ):
         if secret is not None and secret.get_secret_value().strip().lower() == PLACEHOLDER_SECRET:
             problems.append(f"{variable} is still the placeholder value")
@@ -83,6 +86,7 @@ def create_app(
     *,
     probes: ProbeSet | None = None,
     probe_timeout: float = PROBE_TIMEOUT_SECONDS,
+    breach_service: BreachLookupService | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
@@ -97,6 +101,8 @@ def create_app(
         await _ensure_buckets(active, settings, sanitize, probe_timeout)
         router = LLMRouter(settings=settings)
         app.state.llm_router = router
+        breaches = breach_service or BreachLookupService.from_settings(settings)
+        app.state.breach_service = breaches
         log.info(
             "api_started",
             version=_version(settings),
@@ -108,6 +114,7 @@ def create_app(
         try:
             yield
         finally:
+            await breaches.aclose()
             await router.aclose()
             await active.aclose()
 
@@ -238,6 +245,8 @@ def create_app(
     @app.get("/api/v1/llm/providers", response_model=LLMProvidersResponse, tags=["llm"])
     async def llm_providers() -> LLMProvidersResponse:
         return settings.llm_providers_response()
+
+    app.include_router(breaches_router)
 
     return app
 

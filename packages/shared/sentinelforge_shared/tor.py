@@ -507,13 +507,9 @@ class TorControlClient:
                 asyncio.open_connection(self._host, self._port), timeout=self._timeout
             )
         except TimeoutError:
-            raise TorControlError(
-                f"control port did not accept within {self._timeout}s"
-            ) from None
+            raise TorControlError(f"control port did not accept within {self._timeout}s") from None
         except OSError as exc:
-            raise TorControlError(
-                f"control port unreachable: {type(exc).__name__}"
-            ) from None
+            raise TorControlError(f"control port unreachable: {type(exc).__name__}") from None
 
     async def close(self) -> None:
         writer, self._writer, self._reader = self._writer, None, None

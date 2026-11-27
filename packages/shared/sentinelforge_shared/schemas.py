@@ -15,6 +15,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    SecretStr,
     field_validator,
     model_validator,
 )
@@ -179,6 +180,19 @@ class BreachSourceProvider(StrEnum):
     DARKWEB = "darkweb"
 
 
+ProviderLookupState = Literal[
+    "ok",
+    "not_found",
+    "unconfigured",
+    "rate_limited",
+    "timeout",
+    "error",
+    "skipped",
+]
+
+RiskLabel = Literal["None", "Low", "Medium", "High", "Critical"]
+
+
 # ---------------------------------------------------------------- health and status
 
 
@@ -341,6 +355,120 @@ class BreachEventSummary(_WireModel):
         if len(set(value)) != len(value):
             raise ValueError("data_classes must not contain duplicates")
         return value
+
+
+# ---------------------------------------------------------------- breach ingestion (PR-04)
+
+
+class BreachLookupRequest(_WireModel):
+    query: str = Field(min_length=3, max_length=320)
+    bypass_cache: bool = False
+    persist: bool = True
+    providers: list[BreachSourceProvider] | None = None
+
+
+class ProviderLookupStatus(_WireModel):
+    provider: BreachSourceProvider
+    status: ProviderLookupState
+    breach_count: int = Field(default=0, ge=0)
+    latency_ms: float = Field(default=0.0, ge=0)
+    cached: bool = False
+    detail: str | None = None
+
+
+class BreachHit(_WireModel):
+    source_provider: BreachSourceProvider
+    external_key: str
+    name: str
+    title: str
+    domain: str | None = None
+    breach_date: str | None = None
+    added_date: str | None = None
+    pwn_count: int = Field(default=0, ge=0)
+    description: str = ""
+    data_classes: list[str] = Field(default_factory=list)
+    is_verified: bool = False
+    is_sensitive: bool = False
+    finding_type: FindingType = FindingType.BREACH_EXPOSURE
+    industry: str | None = None
+    password_risk: str | None = None
+    references: list[str] = Field(default_factory=list)
+    evidence_document_id: str | None = None
+    finding_id: str | None = None
+
+
+class StealerExposure(_WireModel):
+    date_compromised: str | None = None
+    operating_system: str | None = None
+    computer_name_redacted: str | None = None
+    total_corporate_services: int = Field(default=0, ge=0)
+    total_user_services: int = Field(default=0, ge=0)
+    antiviruses: list[str] = Field(default_factory=list)
+
+
+class BreachLookupResponse(_WireModel):
+    query: str
+    query_type: Literal["email", "domain"]
+    breached: bool
+    breach_count: int = Field(ge=0)
+    stealer_count: int = Field(ge=0)
+    risk_score: float = Field(ge=0.0, le=100.0)
+    risk_label: RiskLabel
+    risk_breakdown: dict[str, float] = Field(default_factory=dict)
+    exposed_data_classes: list[str] = Field(default_factory=list)
+    breaches: list[BreachHit] = Field(default_factory=list)
+    stealers: list[StealerExposure] = Field(default_factory=list)
+    providers: list[ProviderLookupStatus] = Field(default_factory=list)
+    persisted: bool = False
+    checked_at: AwareDatetime
+
+
+class BreachListResponse(_WireModel):
+    total: int = Field(ge=0)
+    items: list[BreachEventSummary] = Field(default_factory=list)
+
+
+class PwnedPasswordRequest(_WireModel):
+    sha1_prefix: str | None = Field(default=None, pattern=r"^[0-9A-Fa-f]{5}$")
+    sha1_suffix: str | None = Field(default=None, pattern=r"^[0-9A-Fa-f]{35}$")
+    password: SecretStr | None = None
+
+    @model_validator(mode="after")
+    def _check_input_mode(self) -> Self:
+        has_prefix = self.sha1_prefix is not None
+        has_suffix = self.sha1_suffix is not None
+        if has_prefix != has_suffix:
+            raise ValueError("sha1_prefix and sha1_suffix must be provided together")
+        has_hash = has_prefix and has_suffix
+        has_password = self.password is not None and len(self.password.get_secret_value()) > 0
+        if not has_hash and not has_password:
+            raise ValueError("either sha1_prefix and sha1_suffix or password must be provided")
+        return self
+
+
+class PwnedPasswordResponse(_WireModel):
+    pwned: bool
+    count: int = Field(ge=0)
+    checked_prefix: str = Field(pattern=r"^[0-9A-F]{5}$")
+
+
+class CorpusImportRequest(_WireModel):
+    file_path: str = Field(min_length=1)
+    source_name: str = Field(min_length=1, max_length=120)
+    format_hint: Literal["auto", "csv", "jsonl", "sql", "combo"] = "auto"
+    use_llm_column_inference: bool = True
+    dry_run: bool = False
+
+
+class CorpusImportResponse(_WireModel):
+    source_name: str
+    detected_format: str
+    rows_processed: int = Field(ge=0)
+    entities_upserted: int = Field(ge=0)
+    breach_accounts_upserted: int = Field(ge=0)
+    findings_created: int = Field(ge=0)
+    llm_assisted: bool = False
+    dry_run: bool = False
 
 
 class WatchlistItemSchema(_WireModel):
@@ -579,9 +707,15 @@ __all__ = [
     "AuditLogEntrySchema",
     "BreachEventSummary",
     "BreachFindingRecord",
+    "BreachHit",
+    "BreachListResponse",
+    "BreachLookupRequest",
+    "BreachLookupResponse",
     "BreachSourceProvider",
     "CandidateStatus",
     "ChatMessage",
+    "CorpusImportRequest",
+    "CorpusImportResponse",
     "CrawlJobStatus",
     "DependencyCheck",
     "Effort",
@@ -601,12 +735,18 @@ __all__ = [
     "NetworkTier",
     "NotificationChannel",
     "NotificationStatus",
+    "ProviderLookupState",
+    "ProviderLookupStatus",
     "ProviderSummary",
+    "PwnedPasswordRequest",
+    "PwnedPasswordResponse",
+    "RiskLabel",
     "Role",
     "SamplingPolicy",
     "SchemaStatusResponse",
     "Severity",
     "SourceType",
+    "StealerExposure",
     "SystemStatusResponse",
     "TorHealthStatus",
     "UserRole",

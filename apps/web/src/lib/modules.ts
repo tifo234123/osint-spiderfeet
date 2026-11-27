@@ -28,13 +28,15 @@ export const PLATFORM_MODULES: readonly PlatformModule[] = [
     label: "Unified Search",
     code: "SRC",
     href: "/modules/search",
-    state: "planned",
+    state: "live",
     summary: "One query across every collected finding by email, domain or data class.",
     backlogPr: "PR-04",
     capabilities: [
       "Exact and prefix lookup by email and domain",
       "Filter by data class, source type and confidence",
       "Every hit links to its evidence span",
+      "HIBP-style breach lookup with multi-provider aggregation",
+      "Infostealer exposure timeline and k-anonymity password check",
     ],
   },
   {

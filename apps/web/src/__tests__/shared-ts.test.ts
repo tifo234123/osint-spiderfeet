@@ -7,38 +7,55 @@ import {
   FINDING_TYPES,
   NOTIFICATION_CHANNELS,
   NOTIFICATION_STATUSES,
+  PROVIDER_LOOKUP_STATES,
+  RISK_LABELS,
   SENTINELFORGE_TABLES,
   SEVERITIES,
+  TOR_HEALTH_STATUSES,
   USER_ROLES,
   WATCH_TYPES,
-  TOR_HEALTH_STATUSES,
   isAlertRuleType,
   isAuditLogEntry,
   isBreachEventSummary,
+  isBreachFindingRecord,
+  isBreachHit,
+  isBreachListResponse,
+  isBreachLookupResponse,
+  isCandidateStatus,
   isCrawlJobStatus,
+  isDependencyCheck,
   isEntityType,
+  isEvidenceSpan,
   isFindingStatus,
   isFindingType,
+  isHealthLiveResponse,
+  isHealthReadyResponse,
+  isLLMProvidersResponse,
   isLLMRunRecord,
+  isNetworkTier,
   isNotificationChannel,
   isNotificationStatus,
+  isProviderLookupState,
+  isProviderLookupStatus,
+  isPwnedPasswordResponse,
+  isRiskLabel,
   isSchemaStatusResponse,
   isSeverity,
+  isSourceType,
+  isStealerExposure,
+  isSystemStatusResponse,
   isTorHealthState,
   isTorHealthStatus,
   isUserRole,
   isWatchType,
   isWatchlistItem,
-  isBreachFindingRecord,
-  isCandidateStatus,
-  isDependencyCheck,
-  isEvidenceSpan,
-  isHealthLiveResponse,
-  isHealthReadyResponse,
-  isLLMProvidersResponse,
-  isNetworkTier,
-  isSourceType,
-  isSystemStatusResponse,
+  type BreachHit,
+  type BreachListResponse,
+  type BreachLookupResponse,
+  type ProviderLookupStatus,
+  type PwnedPasswordResponse,
+  type RiskLabel,
+  type StealerExposure,
 } from "@sentinelforge/shared-ts";
 import { describe, expect, it } from "vitest";
 import { systemStatus } from "./fixtures";
@@ -454,15 +471,26 @@ describe("Tor health status", () => {
     });
 
     it("accepts a valid bootstrapping response with progress", () => {
-      expect(isTorHealthStatus({ ...valid, status: "bootstrapping", bootstrap_progress: 45, detail: "connecting to guard" })).toBe(true);
+      expect(
+        isTorHealthStatus({
+          ...valid,
+          status: "bootstrapping",
+          bootstrap_progress: 45,
+          detail: "connecting to guard",
+        }),
+      ).toBe(true);
     });
 
     it("accepts a valid error response", () => {
-      expect(isTorHealthStatus({ ...valid, status: "error", detail: "guard connection failed" })).toBe(true);
+      expect(
+        isTorHealthStatus({ ...valid, status: "error", detail: "guard connection failed" }),
+      ).toBe(true);
     });
 
     it("accepts a valid unconfigured response", () => {
-      expect(isTorHealthStatus({ ...valid, status: "unconfigured", detail: "tor not installed" })).toBe(true);
+      expect(
+        isTorHealthStatus({ ...valid, status: "unconfigured", detail: "tor not installed" }),
+      ).toBe(true);
     });
 
     it("accepts a disabled tor (enabled: false)", () => {
@@ -498,6 +526,346 @@ describe("Tor health status", () => {
 
     it("accepts unknown keys (additive wire contract)", () => {
       expect(isTorHealthStatus({ ...valid, extra_field: "ignored" })).toBe(true);
+    });
+  });
+});
+
+describe("shared-ts PR-04 breach types and guards", () => {
+  const minimalProviderStatus: ProviderLookupStatus = {
+    provider: "hibp",
+    status: "ok",
+    breach_count: 3,
+    latency_ms: 150.4,
+    cached: false,
+    detail: null,
+  };
+
+  const minimalBreachHit: BreachHit = {
+    source_provider: "hibp",
+    external_key: "test-breach-123",
+    name: "Test Breach",
+    title: "Test Breach Title",
+    domain: "example.com",
+    breach_date: "2023-01-15",
+    added_date: "2023-01-20T10:30:00Z",
+    pwn_count: 100000,
+    description: "A test breach for unit testing.",
+    data_classes: ["Email addresses", "Passwords"],
+    is_verified: true,
+    is_sensitive: false,
+    finding_type: "breach_exposure",
+    industry: "Technology",
+    password_risk: "High",
+    references: ["https://example.com/breach"],
+    evidence_document_id: "doc-abc123",
+    finding_id: "finding-xyz789",
+  };
+
+  const minimalStealerExposure: StealerExposure = {
+    date_compromised: "2023-06-10",
+    operating_system: "Windows 10",
+    computer_name_redacted: "DESKTOP-***",
+    total_corporate_services: 5,
+    total_user_services: 12,
+    antiviruses: ["Windows Defender"],
+  };
+
+  const minimalBreachLookupResponse: BreachLookupResponse = {
+    query: "test@example.com",
+    query_type: "email",
+    breached: true,
+    breach_count: 2,
+    stealer_count: 1,
+    risk_score: 65.5,
+    risk_label: "High",
+    risk_breakdown: { breach_volume: 20.0, stealer_exposure: 35.0, sensitive_data_classes: 10.5 },
+    exposed_data_classes: ["Email addresses", "Passwords", "Names"],
+    breaches: [minimalBreachHit],
+    stealers: [minimalStealerExposure],
+    providers: [minimalProviderStatus],
+    persisted: true,
+    checked_at: new Date().toISOString(),
+  };
+
+  const minimalBreachListResponse: BreachListResponse = {
+    total: 1,
+    items: [
+      {
+        id: "evt-1",
+        source_provider: "hibp",
+        external_key: "test-breach-123",
+        name: "Test Breach",
+        title: "Test Breach Title",
+        domain: "example.com",
+        breach_date: "2023-01-15",
+        added_date: "2023-01-20T10:30:00Z",
+        pwn_count: 100000,
+        data_classes: ["Email addresses", "Passwords"],
+        is_verified: true,
+        is_sensitive: false,
+        raw_document_id: "doc-abc123",
+      },
+    ],
+  };
+
+  const minimalPwnedPasswordResponse: PwnedPasswordResponse = {
+    pwned: true,
+    count: 42,
+    checked_prefix: "ABC12",
+  };
+
+  describe("PROVIDER_LOOKUP_STATES enum", () => {
+    it("contains all expected states", () => {
+      expect(PROVIDER_LOOKUP_STATES).toEqual([
+        "ok",
+        "not_found",
+        "unconfigured",
+        "rate_limited",
+        "timeout",
+        "error",
+        "skipped",
+      ]);
+    });
+
+    it("guard accepts valid states", () => {
+      PROVIDER_LOOKUP_STATES.forEach((state) => {
+        expect(isProviderLookupState(state)).toBe(true);
+      });
+    });
+
+    it("guard rejects invalid states", () => {
+      expect(isProviderLookupState("invalid")).toBe(false);
+      expect(isProviderLookupState("")).toBe(false);
+      expect(isProviderLookupState(null)).toBe(false);
+      expect(isProviderLookupState(123)).toBe(false);
+    });
+  });
+
+  describe("RISK_LABELS enum", () => {
+    it("contains all expected labels in order", () => {
+      expect(RISK_LABELS).toEqual(["None", "Low", "Medium", "High", "Critical"]);
+    });
+
+    it("guard accepts valid labels", () => {
+      RISK_LABELS.forEach((label) => {
+        expect(isRiskLabel(label)).toBe(true);
+      });
+    });
+
+    it("guard rejects invalid labels", () => {
+      expect(isRiskLabel("Very High")).toBe(false);
+      expect(isRiskLabel("none")).toBe(false);
+      expect(isRiskLabel("")).toBe(false);
+      expect(isRiskLabel(null)).toBe(false);
+    });
+  });
+
+  describe("isProviderLookupStatus", () => {
+    it("accepts valid status object including fractional latency_ms", () => {
+      expect(isProviderLookupStatus(minimalProviderStatus)).toBe(true);
+      expect(isProviderLookupStatus({ ...minimalProviderStatus, latency_ms: 0 })).toBe(true);
+    });
+
+    it("rejects invalid fields", () => {
+      expect(isProviderLookupStatus({ ...minimalProviderStatus, provider: "invalid" })).toBe(false);
+      expect(isProviderLookupStatus({ ...minimalProviderStatus, status: "invalid" })).toBe(false);
+      expect(isProviderLookupStatus({ ...minimalProviderStatus, breach_count: -1 })).toBe(false);
+      expect(isProviderLookupStatus({ ...minimalProviderStatus, latency_ms: -1 })).toBe(false);
+      expect(isProviderLookupStatus({ ...minimalProviderStatus, cached: "yes" })).toBe(false);
+      expect(isProviderLookupStatus({ ...minimalProviderStatus, detail: 123 })).toBe(false);
+    });
+
+    it("accepts null detail", () => {
+      expect(isProviderLookupStatus({ ...minimalProviderStatus, detail: null })).toBe(true);
+    });
+  });
+
+  describe("isBreachHit", () => {
+    it("accepts valid breach hit and empty description", () => {
+      expect(isBreachHit(minimalBreachHit)).toBe(true);
+      expect(isBreachHit({ ...minimalBreachHit, description: "" })).toBe(true);
+    });
+
+    it("rejects invalid finding_type", () => {
+      expect(isBreachHit({ ...minimalBreachHit, finding_type: "invalid_type" })).toBe(false);
+    });
+
+    it("accepts nullable string fields", () => {
+      expect(
+        isBreachHit({
+          ...minimalBreachHit,
+          domain: null,
+          breach_date: null,
+          added_date: null,
+          industry: null,
+          password_risk: null,
+          evidence_document_id: null,
+          finding_id: null,
+        }),
+      ).toBe(true);
+    });
+
+    it("rejects non-string arrays", () => {
+      expect(isBreachHit({ ...minimalBreachHit, data_classes: "not-an-array" })).toBe(false);
+      expect(isBreachHit({ ...minimalBreachHit, references: "not-an-array" })).toBe(false);
+      expect(isStealerExposure({ ...minimalStealerExposure, antiviruses: "not-an-array" })).toBe(
+        false,
+      );
+    });
+
+    it("rejects negative pwn_count", () => {
+      expect(isBreachHit({ ...minimalBreachHit, pwn_count: -1 })).toBe(false);
+    });
+  });
+
+  describe("isStealerExposure", () => {
+    it("accepts valid stealer exposure", () => {
+      expect(isStealerExposure(minimalStealerExposure)).toBe(true);
+    });
+
+    it("accepts all nullables as null", () => {
+      expect(
+        isStealerExposure({
+          date_compromised: null,
+          operating_system: null,
+          computer_name_redacted: null,
+          total_corporate_services: 0,
+          total_user_services: 0,
+          antiviruses: [],
+        }),
+      ).toBe(true);
+    });
+
+    it("rejects negative counts", () => {
+      expect(
+        isStealerExposure({ ...minimalStealerExposure, total_corporate_services: -1 }),
+      ).toBe(false);
+      expect(
+        isStealerExposure({ ...minimalStealerExposure, total_user_services: -1 }),
+      ).toBe(false);
+    });
+
+    it("rejects non-array antiviruses", () => {
+      expect(isStealerExposure({ ...minimalStealerExposure, antiviruses: "not-an-array" })).toBe(
+        false,
+      );
+    });
+  });
+
+  describe("isBreachLookupResponse", () => {
+    it("accepts valid response including fractional risk_breakdown values", () => {
+      expect(isBreachLookupResponse(minimalBreachLookupResponse)).toBe(true);
+    });
+
+    it("accepts non-breached response", () => {
+      const notBreached = {
+        ...minimalBreachLookupResponse,
+        breached: false,
+        breach_count: 0,
+        stealer_count: 0,
+        risk_score: 0,
+        risk_label: "None" as RiskLabel,
+        risk_breakdown: {},
+        exposed_data_classes: [],
+        breaches: [],
+        stealers: [],
+      };
+      expect(isBreachLookupResponse(notBreached)).toBe(true);
+    });
+
+    it("rejects invalid query_type", () => {
+      expect(
+        isBreachLookupResponse({ ...minimalBreachLookupResponse, query_type: "phone" }),
+      ).toBe(false);
+    });
+
+    it("rejects risk_score out of range", () => {
+      expect(isBreachLookupResponse({ ...minimalBreachLookupResponse, risk_score: -1 })).toBe(false);
+      expect(isBreachLookupResponse({ ...minimalBreachLookupResponse, risk_score: 101 })).toBe(false);
+      expect(isBreachLookupResponse({ ...minimalBreachLookupResponse, risk_score: Number.NaN })).toBe(
+        false,
+      );
+    });
+
+    it("rejects invalid risk_label", () => {
+      expect(
+        isBreachLookupResponse({ ...minimalBreachLookupResponse, risk_label: "Extreme" }),
+      ).toBe(false);
+    });
+
+    it("rejects non-object risk_breakdown", () => {
+      expect(
+        isBreachLookupResponse({ ...minimalBreachLookupResponse, risk_breakdown: "not-object" }),
+      ).toBe(false);
+    });
+
+    it("rejects negative values in risk_breakdown", () => {
+      expect(
+        isBreachLookupResponse({
+          ...minimalBreachLookupResponse,
+          risk_breakdown: { breach_volume: -1 },
+        }),
+      ).toBe(false);
+    });
+
+    it("rejects invalid checked_at timestamp", () => {
+      expect(
+        isBreachLookupResponse({ ...minimalBreachLookupResponse, checked_at: "not-a-date" }),
+      ).toBe(false);
+    });
+  });
+
+  describe("isBreachListResponse", () => {
+    it("accepts valid list response", () => {
+      expect(isBreachListResponse(minimalBreachListResponse)).toBe(true);
+    });
+
+    it("accepts empty list", () => {
+      expect(isBreachListResponse({ total: 0, items: [] })).toBe(true);
+    });
+
+    it("rejects negative total", () => {
+      expect(isBreachListResponse({ total: -1, items: [] })).toBe(false);
+    });
+
+    it("rejects non-array items", () => {
+      expect(isBreachListResponse({ total: 1, items: "not-array" })).toBe(false);
+    });
+  });
+
+  describe("isPwnedPasswordResponse", () => {
+    it("accepts valid pwned response", () => {
+      expect(isPwnedPasswordResponse(minimalPwnedPasswordResponse)).toBe(true);
+    });
+
+    it("accepts not-pwned response", () => {
+      expect(
+        isPwnedPasswordResponse({ pwned: false, count: 0, checked_prefix: "ABC12" }),
+      ).toBe(true);
+    });
+
+    it("rejects non-boolean pwned", () => {
+      expect(isPwnedPasswordResponse({ pwned: "yes", count: 0, checked_prefix: "ABC12" })).toBe(
+        false,
+      );
+    });
+
+    it("rejects negative count", () => {
+      expect(isPwnedPasswordResponse({ pwned: true, count: -1, checked_prefix: "ABC12" })).toBe(
+        false,
+      );
+    });
+
+    it("rejects empty checked_prefix", () => {
+      expect(isPwnedPasswordResponse({ pwned: true, count: 1, checked_prefix: "" })).toBe(false);
+    });
+
+    it("accepts any non-empty checked_prefix", () => {
+      expect(isPwnedPasswordResponse({ pwned: true, count: 1, checked_prefix: "ABC" })).toBe(true);
+      expect(isPwnedPasswordResponse({ pwned: true, count: 1, checked_prefix: "ABC12" })).toBe(true);
+      expect(isPwnedPasswordResponse({ pwned: true, count: 1, checked_prefix: "ABC12345" })).toBe(
+        true,
+      );
     });
   });
 });

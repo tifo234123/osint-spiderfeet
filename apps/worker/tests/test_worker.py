@@ -71,9 +71,12 @@ def test_celery_accepts_json_only_and_acks_late() -> None:
 
 def test_tasks_are_registered_under_stable_names() -> None:
     app.loader.import_default_modules()
-    assert {"sentinelforge.ping", "sentinelforge.llm_probe", "sentinelforge.tor_health"} <= set(
-        app.tasks
-    )
+    assert {
+        "sentinelforge.ping",
+        "sentinelforge.llm_probe",
+        "sentinelforge.tor_health",
+        "sentinelforge.breach_lookup",
+    } <= set(app.tasks)
 
 
 # ---------------------------------------------------------------- ping
@@ -347,3 +350,162 @@ def test_circuit_manager_is_built_once_from_settings(monkeypatch: pytest.MonkeyP
         assert first.max_circuits_per_source == 2
     finally:
         tasks.circuit_manager.cache_clear()
+
+
+# ---------------------------------------------------------------- breach_lookup
+
+HIBP_KEY = "DO-NOT-LEAK-Hb7QpZ3xLm9Kv2Rt"
+STEALER_PASSWORD = "DO-NOT-LEAK-Sx4Pw8Yq"
+
+
+def breach_upstream(request: httpx.Request) -> httpx.Response:
+    host = request.url.host
+    if host == "haveibeenpwned.com":
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "Name": "Adobe",
+                    "Title": "Adobe",
+                    "Domain": "adobe.com",
+                    "BreachDate": "2013-10-04",
+                    "PwnCount": 152445165,
+                    "DataClasses": ["Email addresses", "Passwords"],
+                    "IsVerified": True,
+                }
+            ],
+        )
+    if host == "api.xposedornot.com":
+        return httpx.Response(
+            200,
+            json={
+                "ExposedBreaches": {
+                    "breaches_details": [
+                        {
+                            "breach": "Adobe",
+                            "xposed_data": "Email addresses;Password hints",
+                            "password_risk": "plaintext",
+                            "verified": "Yes",
+                            "xposed_records": 152445165,
+                        }
+                    ]
+                }
+            },
+        )
+    if host == "leakcheck.io":
+        return httpx.Response(200, json={"success": False, "error": "Not found"})
+    if host == "cavalier.hudsonrock.com":
+        return httpx.Response(
+            200,
+            json={
+                "stealers": [
+                    {
+                        "date_compromised": "2023-02-11T09:17:00.000Z",
+                        "computer_name": "ALICE-WORKSTATION-01",
+                        "operating_system": "Windows 10",
+                        "total_corporate_services": 1,
+                        "total_user_services": 4,
+                        "top_passwords": [STEALER_PASSWORD],
+                    }
+                ]
+            },
+        )
+    raise AssertionError(f"unexpected host {host}")
+
+
+def use_breach_transport(
+    monkeypatch: pytest.MonkeyPatch, handler: Any, seen: list[httpx.Request]
+) -> None:
+    def record(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return handler(request)
+
+    monkeypatch.setattr(
+        tasks,
+        "build_breach_client",
+        lambda s: httpx.AsyncClient(transport=httpx.MockTransport(record)),
+    )
+
+
+def test_breach_lookup_aggregates_providers_into_a_json_result(
+    eager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_settings(monkeypatch, settings_with(hibp_api_key=HIBP_KEY))
+    seen: list[httpx.Request] = []
+    use_breach_transport(monkeypatch, breach_upstream, seen)
+
+    result = tasks.breach_lookup.delay(" Alice@Example.com ").get(timeout=5)
+
+    json.dumps(result)
+    assert (result["query"], result["query_type"]) == ("alice@example.com", "email")
+    assert {p["provider"]: p["status"] for p in result["providers"]} == {
+        "xposedornot": "ok",
+        "leakcheck": "not_found",
+        "hudsonrock": "ok",
+        "hibp": "ok",
+    }
+    assert (result["breach_count"], result["stealer_count"], result["breached"]) == (1, 1, True)
+    # 1 breach (15) + 1 stealer (35) + classes 1.5 + 4 + 12 + 1.5 (19) + plaintext (25).
+    assert (result["risk_score"], result["risk_label"]) == (94.0, "Critical")
+    assert result["stealers"][0]["computer_name_redacted"] == "ALICE-WORKST***"
+    assert result["persisted"] is False
+    hibp_request = next(r for r in seen if r.url.host == "haveibeenpwned.com")
+    assert hibp_request.headers["hibp-api-key"] == HIBP_KEY
+    dumped = json.dumps(result)
+    for secret in (HIBP_KEY, STEALER_PASSWORD, "ALICE-WORKSTATION-01"):
+        assert secret not in dumped
+
+
+def test_breach_lookup_degrades_per_provider_without_failing(
+    eager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_settings(monkeypatch, settings_with())
+    seen: list[httpx.Request] = []
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.xposedornot.com":
+            raise httpx.ReadTimeout(f"timed out on {request.url}", request=request)
+        if request.url.host == "leakcheck.io":
+            return httpx.Response(429)
+        return httpx.Response(200, json={"stealers": []})
+
+    use_breach_transport(monkeypatch, flaky, seen)
+
+    result = tasks.breach_lookup.delay("bob@example.com").get(timeout=5)
+
+    statuses = {p["provider"]: (p["status"], p["detail"]) for p in result["providers"]}
+    assert statuses == {
+        "xposedornot": ("timeout", "provider did not answer in time"),
+        "leakcheck": ("rate_limited", "rate limited"),
+        "hudsonrock": ("not_found", None),
+        "hibp": ("unconfigured", "HIBP_API_KEY is not set"),
+    }
+    assert "haveibeenpwned.com" not in {r.url.host for r in seen}
+    assert (result["breached"], result["risk_score"], result["risk_label"]) == (False, 0.0, "None")
+
+
+def test_breach_lookup_routes_a_domain_to_hudsonrock_only(
+    eager: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    use_settings(monkeypatch, settings_with(hibp_api_key=HIBP_KEY))
+    seen: list[httpx.Request] = []
+    use_breach_transport(monkeypatch, lambda _: httpx.Response(200, json={"stealers": []}), seen)
+
+    result = tasks.breach_lookup.delay("Example.COM", ["hudsonrock", "hibp"]).get(timeout=5)
+
+    assert result["query_type"] == "domain"
+    assert [(p["provider"], p["status"]) for p in result["providers"]] == [
+        ("hudsonrock", "not_found"),
+        ("hibp", "skipped"),
+    ]
+    assert [r.url.path for r in seen] == ["/api/json/v2/osint-tools/search-by-domain"]
+
+
+@pytest.mark.parametrize(("query", "providers"), [("not a query", None), ("a@b.co", ["nope"])])
+def test_breach_lookup_rejects_invalid_input(
+    eager: Any, monkeypatch: pytest.MonkeyPatch, query: str, providers: list[str] | None
+) -> None:
+    use_settings(monkeypatch, settings_with())
+    use_breach_transport(monkeypatch, breach_upstream, [])
+    with pytest.raises(ValueError):  # noqa: PT011 - both causes are plain ValueErrors
+        tasks.breach_lookup.delay(query, providers).get(timeout=5)

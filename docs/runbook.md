@@ -225,6 +225,38 @@ The `tor` service runs Alpine Tor as the non-root `tor` user on `tor_net` with n
 - Disable Tor temporarily: set `TOR_ENABLED=false` in `.env` and run `dc up -d api worker`. `/health/ready` skips the Tor check when disabled or unconfigured.
 - Circuit budgets and backoff: each source is capped at `TOR_MAX_CIRCUITS_PER_SOURCE` (1–8, default 3) with a `TOR_CIRCUIT_COOLDOWN_SECONDS` cooldown (default 60s) between rotations. Repeated relay failures add relay fingerprints to `ExcludeNodes` and back off up to 6 hours; `.onion` sources never fall back to clearnet and are disabled after 24 hours at the cap.
 
+### 6.9 Breach Lookup & Local Corpus Import
+
+The API aggregates live breach and infostealer intelligence across XposedOrNot, LeakCheck public API, Hudson Rock Cavalier OSINT, and (when `HIBP_API_KEY` is configured) Have I Been Pwned API v3, plus k-anonymity password checks against Pwned Passwords.
+
+- Environment variables in `.env`:
+  - `HIBP_API_KEY` (optional; when blank/unset, the HIBP provider reports `status: "unconfigured"` without sending any HTTP request).
+  - `HIBP_USER_AGENT` (default `SentinelForge/0.1 (defensive-security-monitor)`) and `HIBP_RATE_LIMIT_SECONDS` (default `1.6`).
+  - `BREACH_CACHE_TTL_SECONDS` (default `900`; Redis cache keyed by `SHA-256(normalized_query)`, never raw email/domain; `0` disables caching).
+  - `BREACH_LOOKUP_TIMEOUT_SECONDS` (default `12`).
+  - `PASSWORD_HMAC_KEY` (required in production — API refuses to start on `change-me-in-production` when `APP_ENV=production`).
+  - `CORPUS_IMPORT_ALLOWED_ROOTS` (comma-separated allowlisted directories for `POST /api/v1/corpus/import`, default `/tmp/sentinelforge-imports`).
+- Smoke-test live endpoints (use synthetic `test@example.com` and SHA-1 prefix `5BAA6` only):
+  ```bash
+  curl -s -X POST http://127.0.0.1:8000/api/v1/breaches/pwned-password \
+    -H 'Content-Type: application/json' \
+    -d '{"sha1_prefix":"5BAA6","sha1_suffix":"1E4C9B93F3F0682250B6CF8331B7EE68FD8"}' | jq
+
+  curl -s -X POST http://127.0.0.1:8000/api/v1/breaches/lookup \
+    -H 'Content-Type: application/json' \
+    -d '{"query":"test@example.com","persist":true}' | jq
+
+  curl -s http://127.0.0.1:8000/api/v1/breaches | jq
+  ```
+- Local corpus import (`POST /api/v1/corpus/import`):
+  - Place operator-authorized CSV, JSONL, SQL `INSERT`, or `email:password` combo files strictly inside `CORPUS_IMPORT_ALLOWED_ROOTS`; paths escaping those roots (including via `..` or symlinks) are rejected with HTTP 400.
+  - Run with `"dry_run": true` first to verify format detection and row counts without writing to PostgreSQL.
+  - Cleartext passwords are never stored or logged; every password is immediately converted to `hmac-sha256$v1$<hex>` using `PASSWORD_HMAC_KEY`. When `use_llm_column_inference: true`, only header names (never row values) are sent to `LLMRouter`.
+- Troubleshooting:
+  - Provider returns `rate_limited` (HTTP 429): respect the `Retry-After` detail, or allow Redis caching (`BREACH_CACHE_TTL_SECONDS > 0`) to absorb repeated lookups.
+  - Lookup returns `persisted: false`: check Postgres and MinIO readiness via `/health/ready`; lookups degrade gracefully and still return provider answers.
+  - Web UI at `http://localhost:3000/modules/search` proxies through `/api/breaches`, `/api/breaches/lookup`, and `/api/breaches/pwned-password` using `API_INTERNAL_URL`.
+
 ## 7. Rollback
 
 Decide first whether the bad change touched the database schema. The PR's **Migrations** section says so.

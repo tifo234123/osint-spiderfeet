@@ -16,7 +16,14 @@ from sentinelforge_shared import (
     AuditLogEntrySchema,
     BreachEventSummary,
     BreachFindingRecord,
+    BreachHit,
+    BreachListResponse,
+    BreachLookupRequest,
+    BreachLookupResponse,
+    BreachSourceProvider,
     CandidateStatus,
+    CorpusImportRequest,
+    CorpusImportResponse,
     CrawlJobStatus,
     DependencyCheck,
     Effort,
@@ -34,10 +41,14 @@ from sentinelforge_shared import (
     NetworkTier,
     NotificationChannel,
     NotificationStatus,
+    ProviderLookupStatus,
+    PwnedPasswordRequest,
+    PwnedPasswordResponse,
     Role,
     Severity,
     SharedSettings,
     SourceType,
+    StealerExposure,
     SystemStatusResponse,
     UserRole,
     WatchlistItemSchema,
@@ -696,4 +707,206 @@ def test_schema_status_response_round_trip_and_rejects_extra() -> None:
     with pytest.raises(ValidationError, match="Extra inputs"):
         SchemaStatusResponse.model_validate(
             {"alembic_revision": None, "tables": {}, "buckets": [], "rows": []}
+        )
+
+
+# ---------------------------------------------------------------- breach ingestion (PR-04)
+
+
+def test_breach_settings_defaults_env_and_secret_redaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    defaults = SharedSettings(_env_file=None)
+    assert defaults.hibp_api_key is None
+    assert defaults.hibp_user_agent == "SentinelForge/0.1 (defensive-security-monitor)"
+    assert defaults.hibp_rate_limit_seconds == 1.6
+    assert defaults.breach_cache_ttl_seconds == 900
+    assert defaults.breach_lookup_timeout_seconds == 12.0
+    assert defaults.password_hmac_key is None
+    assert defaults.corpus_import_allowed_roots == "/tmp/sentinelforge-imports"  # noqa: S108
+    assert defaults.corpus_import_allowed_root_list == ["/tmp/sentinelforge-imports"]  # noqa: S108
+
+    monkeypatch.setenv("HIBP_API_KEY", "  ")
+    monkeypatch.setenv("PASSWORD_HMAC_KEY", "")
+    blank_secrets = SharedSettings(_env_file=None)
+    assert blank_secrets.hibp_api_key is None
+    assert blank_secrets.password_hmac_key is None
+
+    monkeypatch.setenv("HIBP_API_KEY", "hibp-DO-NOT-LEAK-777")
+    monkeypatch.setenv("PASSWORD_HMAC_KEY", "hmac-DO-NOT-LEAK-888")
+    monkeypatch.setenv("HIBP_RATE_LIMIT_SECONDS", "2.0")
+    monkeypatch.setenv("BREACH_CACHE_TTL_SECONDS", "300")
+    monkeypatch.setenv("BREACH_LOOKUP_TIMEOUT_SECONDS", "15.5")
+    monkeypatch.setenv("CORPUS_IMPORT_ALLOWED_ROOTS", "/data/imports, /tmp/sentinelforge-imports")
+    configured = SharedSettings(_env_file=None)
+    assert isinstance(configured.hibp_api_key, SecretStr)
+    assert isinstance(configured.password_hmac_key, SecretStr)
+    assert configured.hibp_rate_limit_seconds == 2.0
+    assert configured.breach_cache_ttl_seconds == 300
+    assert configured.breach_lookup_timeout_seconds == 15.5
+    assert configured.corpus_import_allowed_root_list == [
+        "/data/imports",
+        "/tmp/sentinelforge-imports",  # noqa: S108
+    ]
+    for rendered in [
+        repr(configured),
+        str(configured),
+        json.dumps(configured.model_dump(mode="json")),
+        configured.model_dump_json(),
+    ]:
+        assert "DO-NOT-LEAK" not in rendered
+
+    with pytest.raises(ValidationError):
+        SharedSettings(_env_file=None, hibp_rate_limit_seconds=-0.1)
+    with pytest.raises(ValidationError):
+        SharedSettings(_env_file=None, breach_cache_ttl_seconds=-1)
+    with pytest.raises(ValidationError):
+        SharedSettings(_env_file=None, breach_lookup_timeout_seconds=0)
+
+
+def test_breach_lookup_models_round_trip() -> None:
+    req = BreachLookupRequest(
+        query="alice@example.com",
+        bypass_cache=True,
+        persist=False,
+        providers=[BreachSourceProvider.HIBP, BreachSourceProvider.HUDSONROCK],
+    )
+    assert BreachLookupRequest.model_validate_json(req.model_dump_json()) == req
+    assert BreachLookupRequest(query="example.com").persist is True
+    assert BreachLookupRequest(query="example.com").bypass_cache is False
+
+    with pytest.raises(ValidationError):
+        BreachLookupRequest(query="ab")
+    with pytest.raises(ValidationError, match="Extra inputs"):
+        BreachLookupRequest.model_validate({"query": "example.com", "extra": 1})
+
+    hit = BreachHit(
+        source_provider=BreachSourceProvider.XPOSEDORNOT,
+        external_key="Acme2026",
+        name="Acme2026",
+        title="Acme Corp 2026",
+        domain="acme.example.com",
+        breach_date="2026-01-15",
+        pwn_count=1200,
+        data_classes=["Email addresses", "Passwords"],
+        is_verified=True,
+        industry="Technology",
+        password_risk="plaintext",
+        references=["https://example.com/advisory"],
+    )
+    stealer = StealerExposure(
+        date_compromised="2026-02-01T12:00:00Z",
+        operating_system="Windows 11",
+        computer_name_redacted="WS-****42",
+        total_corporate_services=3,
+        total_user_services=14,
+        antiviruses=["Windows Defender"],
+    )
+    status = ProviderLookupStatus(
+        provider=BreachSourceProvider.HIBP,
+        status="unconfigured",
+        latency_ms=0.2,
+    )
+    response = BreachLookupResponse(
+        query="alice@example.com",
+        query_type="email",
+        breached=True,
+        breach_count=1,
+        stealer_count=1,
+        risk_score=88.5,
+        risk_label="Critical",
+        risk_breakdown={
+            "breach_volume": 15.0,
+            "stealer_exposure": 35.0,
+            "sensitive_data_classes": 13.5,
+            "plaintext_password_risk": 25.0,
+        },
+        exposed_data_classes=["Email addresses", "Passwords"],
+        breaches=[hit],
+        stealers=[stealer],
+        providers=[status],
+        persisted=True,
+        checked_at=NOW,
+    )
+    assert BreachLookupResponse.model_validate_json(response.model_dump_json()) == response
+
+    with pytest.raises(ValidationError):
+        BreachLookupResponse.model_validate({**response.model_dump(), "risk_score": 100.1})
+    with pytest.raises(ValidationError):
+        BreachLookupResponse.model_validate({**response.model_dump(), "risk_label": "Severe"})
+    with pytest.raises(ValidationError):
+        ProviderLookupStatus.model_validate({"provider": "hibp", "status": "unknown_state"})
+
+
+def test_breach_list_response_round_trip() -> None:
+    event = BreachEventSummary.model_validate(_breach_event())
+    listing = BreachListResponse(total=1, items=[event])
+    assert BreachListResponse.model_validate_json(listing.model_dump_json()) == listing
+    with pytest.raises(ValidationError):
+        BreachListResponse(total=-1, items=[])
+
+
+def test_pwned_password_models_validation_and_redaction() -> None:
+    by_hash = PwnedPasswordRequest(sha1_prefix="21bd1", sha1_suffix="2" * 35)
+    assert by_hash.sha1_prefix == "21bd1"
+
+    by_password = PwnedPasswordRequest(password=SecretStr("pwned-DO-NOT-LEAK-999"))
+    for rendered in [repr(by_password), str(by_password), by_password.model_dump_json()]:
+        assert "DO-NOT-LEAK" not in rendered
+
+    with pytest.raises(ValidationError, match="either sha1_prefix"):
+        PwnedPasswordRequest()
+    with pytest.raises(ValidationError, match="either sha1_prefix"):
+        PwnedPasswordRequest(password=SecretStr(""))
+    with pytest.raises(ValidationError, match="provided together"):
+        PwnedPasswordRequest(sha1_prefix="21BD1")
+    with pytest.raises(ValidationError, match="provided together"):
+        PwnedPasswordRequest(sha1_suffix="A" * 35)
+    with pytest.raises(ValidationError):
+        PwnedPasswordRequest(sha1_prefix="21BD", sha1_suffix="A" * 35)
+    with pytest.raises(ValidationError):
+        PwnedPasswordRequest(sha1_prefix="ZZZZZ", sha1_suffix="A" * 35)
+
+    resp = PwnedPasswordResponse(pwned=True, count=42, checked_prefix="21BD1")
+    assert PwnedPasswordResponse.model_validate_json(resp.model_dump_json()) == resp
+    with pytest.raises(ValidationError):
+        PwnedPasswordResponse(pwned=False, count=0, checked_prefix="21bd1")
+    with pytest.raises(ValidationError):
+        PwnedPasswordResponse(pwned=False, count=-1, checked_prefix="21BD1")
+
+
+def test_corpus_import_models_round_trip() -> None:
+    req = CorpusImportRequest(
+        file_path="/data/imports/acme.csv",
+        source_name="Acme IR Export",
+    )
+    assert req.format_hint == "auto"
+    assert req.use_llm_column_inference is True
+    assert req.dry_run is False
+    assert CorpusImportRequest.model_validate_json(req.model_dump_json()) == req
+
+    with pytest.raises(ValidationError):
+        CorpusImportRequest(file_path="", source_name="Acme")
+    with pytest.raises(ValidationError):
+        CorpusImportRequest(file_path="/data/a.csv", source_name="Acme", format_hint="xml")  # type: ignore[arg-type]
+
+    resp = CorpusImportResponse(
+        source_name="Acme IR Export",
+        detected_format="csv",
+        rows_processed=100,
+        entities_upserted=95,
+        breach_accounts_upserted=90,
+        findings_created=12,
+        llm_assisted=True,
+        dry_run=False,
+    )
+    assert CorpusImportResponse.model_validate_json(resp.model_dump_json()) == resp
+    with pytest.raises(ValidationError):
+        CorpusImportResponse(
+            source_name="Acme",
+            detected_format="csv",
+            rows_processed=-1,
+            entities_upserted=0,
+            breach_accounts_upserted=0,
+            findings_created=0,
         )

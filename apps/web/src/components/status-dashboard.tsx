@@ -97,41 +97,71 @@ export function StatusDashboard() {
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-4 px-4 py-6 md:px-8 md:py-8">
-      <header className="flex flex-wrap items-end justify-between gap-4 border-b border-line pb-5">
-        <div className="flex flex-col gap-2">
-          <p className="telemetry text-[11px] text-ink-faint">OVR · system &amp; stack telemetry</p>
-          <div className="flex flex-wrap items-center gap-3">
-            <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
-            {state ? (
-              <SignalPill tone={stackTone(state)}>{STATE_LABEL[state]}</SignalPill>
-            ) : (
-              <SignalPill tone="idle">probing…</SignalPill>
-            )}
-          </div>
-          {lastGood ? <ServiceLine data={lastGood} /> : null}
-        </div>
-
-        <div className="flex items-center gap-3">
-          <span className="telemetry text-[11px] text-ink-faint" aria-live="polite">
-            {envelope ? `updated ${formatAge(envelope.fetched_at, now)}` : "awaiting first probe"}
-          </span>
-          <label className="telemetry flex cursor-pointer select-none items-center gap-2 border border-line px-2.5 py-1.5 text-[11px] text-ink-muted hover:border-line-strong">
-            <input
-              type="checkbox"
-              checked={auto}
-              onChange={(event) => setAuto(event.target.checked)}
-              className="size-3 accent-signal-ok"
-            />
-            auto {AUTO_REFRESH_MS / 1000}s
+      <header className="flex flex-col gap-4 border-b border-line pb-5">
+        {/* Quick Breach Search Bar */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const formData = new FormData(e.currentTarget);
+            const q = formData.get("q")?.toString().trim();
+            if (q) window.location.href = `/modules/search?q=${encodeURIComponent(q)}&autorun=1`;
+          }}
+          className="flex gap-2"
+        >
+          <label htmlFor="quick-breach-search" className="sr-only">
+            Quick breach search
           </label>
+          <input
+            id="quick-breach-search"
+            name="q"
+            type="search"
+            placeholder="Quick breach search — email or domain…"
+            className="flex-1 border border-line bg-panel px-3 py-2 text-ink placeholder:text-ink-faint focus:border-signal-ok focus:outline-none focus:ring-1 focus:ring-signal-ok transition-colors"
+          />
           <button
-            type="button"
-            onClick={() => void refresh()}
-            disabled={loading}
-            className="telemetry border border-line-strong bg-panel-raised px-3 py-1.5 text-[11px] text-ink transition-colors hover:border-signal-ok/60 disabled:cursor-wait disabled:opacity-60"
+            type="submit"
+            className="border border-line-strong bg-panel-raised px-4 py-2 text-ink text-[13px] font-medium transition-colors hover:border-signal-ok/60"
           >
-            {loading ? "refreshing…" : "refresh"}
+            Search
           </button>
+        </form>
+
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div className="flex flex-col gap-2">
+            <p className="telemetry text-[11px] text-ink-faint">OVR · system & stack telemetry</p>
+            <div className="flex flex-wrap items-center gap-3">
+              <h1 className="text-xl font-semibold tracking-tight">Overview</h1>
+              {state ? (
+                <SignalPill tone={stackTone(state)}>{STATE_LABEL[state]}</SignalPill>
+              ) : (
+                <SignalPill tone="idle">probing…</SignalPill>
+              )}
+            </div>
+            {lastGood ? <ServiceLine data={lastGood} /> : null}
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="telemetry text-[11px] text-ink-faint" aria-live="polite">
+              {envelope ? `updated ${formatAge(envelope.fetched_at, now)}` : "awaiting first probe"}
+            </span>
+            <label className="telemetry flex cursor-pointer select-none items-center gap-2 border border-line px-2.5 py-1.5 text-[11px] text-ink-muted hover:border-line-strong">
+              <input
+                type="checkbox"
+                checked={auto}
+                onChange={(event) => setAuto(event.target.checked)}
+                className="size-3 accent-signal-ok"
+              />
+              auto {AUTO_REFRESH_MS / 1000}s
+            </label>
+            <button
+              type="button"
+              onClick={() => void refresh()}
+              disabled={loading}
+              className="telemetry border border-line-strong bg-panel-raised px-3 py-1.5 text-[11px] text-ink transition-colors hover:border-signal-ok/60 disabled:cursor-wait disabled:opacity-60"
+            >
+              {loading ? "refreshing…" : "refresh"}
+            </button>
+          </div>
         </div>
       </header>
 

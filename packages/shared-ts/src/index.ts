@@ -130,6 +130,21 @@ export const BREACH_SOURCE_PROVIDERS = [
 ] as const;
 export type BreachSourceProvider = (typeof BREACH_SOURCE_PROVIDERS)[number];
 
+// PR-04: Breach lookup provider states and risk labels
+export const PROVIDER_LOOKUP_STATES = [
+  "ok",
+  "not_found",
+  "unconfigured",
+  "rate_limited",
+  "timeout",
+  "error",
+  "skipped",
+] as const;
+export type ProviderLookupState = (typeof PROVIDER_LOOKUP_STATES)[number];
+
+export const RISK_LABELS = ["None", "Low", "Medium", "High", "Critical"] as const;
+export type RiskLabel = (typeof RISK_LABELS)[number];
+
 /** Every PR-02 table, in migration creation order. */
 export const SENTINELFORGE_TABLES = [
   "users",
@@ -260,6 +275,74 @@ export interface BreachEventSummary {
   is_verified: boolean;
   is_sensitive: boolean;
   raw_document_id: string | null;
+}
+
+// PR-04: Breach lookup wire shapes
+export interface ProviderLookupStatus {
+  provider: BreachSourceProvider;
+  status: ProviderLookupState;
+  breach_count: number;
+  latency_ms: number;
+  cached: boolean;
+  detail: string | null;
+}
+
+export interface BreachHit {
+  source_provider: BreachSourceProvider;
+  external_key: string;
+  name: string;
+  title: string;
+  domain: string | null;
+  breach_date: string | null;
+  added_date: string | null;
+  pwn_count: number;
+  description: string;
+  data_classes: string[];
+  is_verified: boolean;
+  is_sensitive: boolean;
+  finding_type: FindingType;
+  industry: string | null;
+  password_risk: string | null;
+  references: string[];
+  evidence_document_id: string | null;
+  finding_id: string | null;
+}
+
+export interface StealerExposure {
+  date_compromised: string | null;
+  operating_system: string | null;
+  computer_name_redacted: string | null;
+  total_corporate_services: number;
+  total_user_services: number;
+  antiviruses: string[];
+}
+
+export interface BreachLookupResponse {
+  query: string;
+  query_type: "email" | "domain";
+  breached: boolean;
+  breach_count: number;
+  stealer_count: number;
+  risk_score: number;
+  risk_label: RiskLabel;
+  risk_breakdown: Record<string, number>;
+  exposed_data_classes: string[];
+  breaches: BreachHit[];
+  stealers: StealerExposure[];
+  providers: ProviderLookupStatus[];
+  persisted: boolean;
+  checked_at: string;
+}
+
+export interface BreachListResponse {
+  total: number;
+  items: BreachEventSummary[];
+}
+
+export interface PwnedPasswordResponse {
+  pwned: boolean;
+  count: number;
+  checked_prefix: string;
 }
 
 export interface WatchlistItem {
@@ -616,4 +699,104 @@ export function isTorHealthStatus(value: unknown): value is TorHealthStatus {
   const detail = value.detail;
   if (detail !== null && typeof detail !== "string") return false;
   return true;
+}
+
+export function isProviderLookupState(value: unknown): value is ProviderLookupState {
+  return isMember(PROVIDER_LOOKUP_STATES, value);
+}
+
+export function isRiskLabel(value: unknown): value is RiskLabel {
+  return isMember(RISK_LABELS, value);
+}
+
+export function isProviderLookupStatus(value: unknown): value is ProviderLookupStatus {
+  return (
+    isRecord(value) &&
+    isBreachSourceProvider(value.provider) &&
+    isProviderLookupState(value.status) &&
+    isNonNegativeInteger(value.breach_count) &&
+    isNonNegativeNumber(value.latency_ms) &&
+    typeof value.cached === "boolean" &&
+    isNullableString(value.detail)
+  );
+}
+
+export function isBreachHit(value: unknown): value is BreachHit {
+  return (
+    isRecord(value) &&
+    isBreachSourceProvider(value.source_provider) &&
+    isNonEmptyString(value.external_key) &&
+    isNonEmptyString(value.name) &&
+    isNonEmptyString(value.title) &&
+    isNullableString(value.domain) &&
+    isNullableString(value.breach_date) &&
+    isNullableString(value.added_date) &&
+    isNonNegativeInteger(value.pwn_count) &&
+    typeof value.description === "string" &&
+    isStringArray(value.data_classes) &&
+    typeof value.is_verified === "boolean" &&
+    typeof value.is_sensitive === "boolean" &&
+    isFindingType(value.finding_type) &&
+    isNullableString(value.industry) &&
+    isNullableString(value.password_risk) &&
+    isStringArray(value.references) &&
+    isNullableString(value.evidence_document_id) &&
+    isNullableString(value.finding_id)
+  );
+}
+
+export function isStealerExposure(value: unknown): value is StealerExposure {
+  return (
+    isRecord(value) &&
+    isNullableString(value.date_compromised) &&
+    isNullableString(value.operating_system) &&
+    isNullableString(value.computer_name_redacted) &&
+    isNonNegativeInteger(value.total_corporate_services) &&
+    isNonNegativeInteger(value.total_user_services) &&
+    isStringArray(value.antiviruses)
+  );
+}
+
+export function isBreachLookupResponse(value: unknown): value is BreachLookupResponse {
+  if (!isRecord(value)) return false;
+  return (
+    isNonEmptyString(value.query) &&
+    (value.query_type === "email" || value.query_type === "domain") &&
+    typeof value.breached === "boolean" &&
+    isNonNegativeInteger(value.breach_count) &&
+    isNonNegativeInteger(value.stealer_count) &&
+    isFiniteNumber(value.risk_score) &&
+    value.risk_score >= 0 &&
+    value.risk_score <= 100 &&
+    isRiskLabel(value.risk_label) &&
+    isRecord(value.risk_breakdown) &&
+    Object.values(value.risk_breakdown).every(isNonNegativeNumber) &&
+    isStringArray(value.exposed_data_classes) &&
+    Array.isArray(value.breaches) &&
+    value.breaches.every(isBreachHit) &&
+    Array.isArray(value.stealers) &&
+    value.stealers.every(isStealerExposure) &&
+    Array.isArray(value.providers) &&
+    value.providers.every(isProviderLookupStatus) &&
+    typeof value.persisted === "boolean" &&
+    isTimestamp(value.checked_at)
+  );
+}
+
+export function isBreachListResponse(value: unknown): value is BreachListResponse {
+  return (
+    isRecord(value) &&
+    isNonNegativeInteger(value.total) &&
+    Array.isArray(value.items) &&
+    value.items.every(isBreachEventSummary)
+  );
+}
+
+export function isPwnedPasswordResponse(value: unknown): value is PwnedPasswordResponse {
+  return (
+    isRecord(value) &&
+    typeof value.pwned === "boolean" &&
+    isNonNegativeInteger(value.count) &&
+    isNonEmptyString(value.checked_prefix)
+  );
 }
