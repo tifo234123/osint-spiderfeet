@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Final
+from typing import Any, Final, Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .schemas import Effort, LLMProvider, LLMProvidersResponse, ProviderSummary, Role
@@ -156,6 +156,12 @@ class SharedSettings(BaseSettings):
     scout_link_graph_max_pages_per_seed: int = Field(default=20, ge=1, le=100)
     scout_freshness_half_life_days: int = Field(default=14, ge=1, le=365)
 
+    # document parsing
+    parser_chunk_max_chars: int = Field(default=12_000, ge=500, le=100_000)
+    parser_chunk_overlap_chars: int = Field(default=500, ge=0, le=5_000)
+    parser_max_chunks_per_doc: int = Field(default=32, ge=1, le=200)
+    parser_min_confidence: float = Field(default=0.25, ge=0.0, le=1.0)
+
     @field_validator(*_SECRET_FIELDS, mode="before")
     @classmethod
     def _blank_secret_is_unset(cls, value: Any) -> Any:
@@ -210,6 +216,13 @@ class SharedSettings(BaseSettings):
             if provider not in chain:
                 chain.append(provider)
         return ",".join(chain)
+
+    @model_validator(mode="after")
+    def _check_parser_chunking(self) -> Self:
+        # An overlap as wide as the chunk would stop the chunker from advancing.
+        if self.parser_chunk_overlap_chars >= self.parser_chunk_max_chars:
+            raise ValueError("PARSER_CHUNK_OVERLAP_CHARS must be less than PARSER_CHUNK_MAX_CHARS")
+        return self
 
     @property
     def fallback_chain(self) -> list[LLMProvider]:

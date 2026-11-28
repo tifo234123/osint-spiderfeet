@@ -1,0 +1,34 @@
+import { type NextRequest, NextResponse } from "next/server";
+import { fetchParserDocumentDetail, resolveApiBaseUrl, UPSTREAM_TIMEOUT_MS } from "@/lib/upstream";
+
+export const dynamic = "force-dynamic";
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export async function GET(
+  request: NextRequest,
+  { params }: { params: Promise<{ id: string }> },
+) {
+  const { id } = await params;
+  if (!id || !UUID_RE.test(id)) {
+    return NextResponse.json(
+      { ok: false, error: { kind: "invalid", message: "document id must be a valid UUID" }, fetched_at: new Date().toISOString() },
+      { status: 400, headers: { "cache-control": "no-store" } },
+    );
+  }
+
+  const envelope = await fetchParserDocumentDetail(resolveApiBaseUrl(process.env), id, fetch, UPSTREAM_TIMEOUT_MS);
+
+  const status = envelope.ok
+    ? 200
+    : envelope.error.kind === "timeout"
+    ? 504
+    : envelope.error.kind === "http" && envelope.error.http_status
+    ? envelope.error.http_status
+    : 502;
+
+  return NextResponse.json(envelope, {
+    status,
+    headers: { "cache-control": "no-store" },
+  });
+}

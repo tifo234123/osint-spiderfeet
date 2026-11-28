@@ -32,6 +32,8 @@ from .crawler.router import router as crawler_router
 from .crawler.service import CrawlerService
 from .logging import configure_logging, get_logger
 from .middleware import RequestContextMiddleware, install_error_handlers
+from .parser.router import router as parser_router
+from .parser.service import ParserService
 from .probes import (
     CORE_CHECKS,
     PROBE_TIMEOUT_SECONDS,
@@ -93,6 +95,7 @@ def create_app(
     breach_service: BreachLookupService | None = None,
     crawler_service: CrawlerService | None = None,
     scout_service: ScoutService | None = None,
+    parser_service: ParserService | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
@@ -113,6 +116,8 @@ def create_app(
         app.state.crawler_service = crawler
         scout = scout_service or ScoutService.from_settings(settings)
         app.state.scout_service = scout
+        parser = parser_service or ParserService.from_settings(settings)
+        app.state.parser_service = parser
         log.info(
             "api_started",
             version=_version(settings),
@@ -124,6 +129,7 @@ def create_app(
         try:
             yield
         finally:
+            await parser.aclose()
             await scout.aclose()
             await crawler.aclose()
             await breaches.aclose()
@@ -261,6 +267,7 @@ def create_app(
     app.include_router(breaches_router)
     app.include_router(crawler_router)
     app.include_router(scout_router)
+    app.include_router(parser_router)
 
     return app
 

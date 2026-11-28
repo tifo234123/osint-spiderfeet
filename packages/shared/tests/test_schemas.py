@@ -943,3 +943,51 @@ def test_scout_settings_defaults_env_and_bounds(monkeypatch: pytest.MonkeyPatch)
     ]:
         with pytest.raises(ValidationError):
             SharedSettings(_env_file=None, **{field: value})
+
+
+# ---------------------------------------------------------------- document parsing
+
+
+def test_parser_settings_defaults_env_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    defaults = SharedSettings(_env_file=None)
+    assert defaults.parser_chunk_max_chars == 12_000
+    assert defaults.parser_chunk_overlap_chars == 500
+    assert defaults.parser_max_chunks_per_doc == 32
+    assert defaults.parser_min_confidence == 0.25
+
+    monkeypatch.setenv("PARSER_CHUNK_MAX_CHARS", "2000")
+    monkeypatch.setenv("PARSER_CHUNK_OVERLAP_CHARS", "0")
+    monkeypatch.setenv("PARSER_MAX_CHUNKS_PER_DOC", "200")
+    monkeypatch.setenv("PARSER_MIN_CONFIDENCE", "0.9")
+    configured = SharedSettings(_env_file=None)
+    assert configured.parser_chunk_max_chars == 2000
+    assert configured.parser_chunk_overlap_chars == 0
+    assert configured.parser_max_chunks_per_doc == 200
+    assert configured.parser_min_confidence == 0.9
+
+    for field, value in [
+        ("parser_chunk_max_chars", 499),
+        ("parser_chunk_max_chars", 100_001),
+        ("parser_chunk_overlap_chars", -1),
+        ("parser_chunk_overlap_chars", 5_001),
+        ("parser_max_chunks_per_doc", 0),
+        ("parser_max_chunks_per_doc", 201),
+        ("parser_min_confidence", -0.01),
+        ("parser_min_confidence", 1.01),
+    ]:
+        with pytest.raises(ValidationError):
+            SharedSettings(_env_file=None, **{field: value})
+
+
+def test_parser_settings_reject_overlap_not_below_chunk_size() -> None:
+    assert (
+        SharedSettings(
+            _env_file=None, parser_chunk_max_chars=1000, parser_chunk_overlap_chars=999
+        ).parser_chunk_overlap_chars
+        == 999
+    )
+    for overlap in (1000, 5000):
+        with pytest.raises(ValidationError, match="PARSER_CHUNK_OVERLAP_CHARS"):
+            SharedSettings(
+                _env_file=None, parser_chunk_max_chars=1000, parser_chunk_overlap_chars=overlap
+            )

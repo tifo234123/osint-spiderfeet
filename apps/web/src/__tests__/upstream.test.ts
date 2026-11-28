@@ -2,6 +2,84 @@ import { describe, expect, it } from "vitest";
 import { fetchSchemaStatus, fetchSystemStatus, resolveApiBaseUrl } from "@/lib/upstream";
 import { systemStatus } from "./fixtures";
 
+const HASH = "a".repeat(64);
+
+const mockEvidenceSpan = { document_id: "evd-001", start_char: 10, end_char: 50, excerpt_sha256: HASH };
+
+const mockFinding = {
+  id: "fnd-001",
+  finding_type: "darkweb_mention",
+  title: "Dark Web Mention Found",
+  summary: "A mention of the target was found on a dark web forum.",
+  severity: "medium",
+  risk_score: 55.5,
+  risk_breakdown: { mention_count: 3, source_reliability: 0.7 },
+  confidence: 0.85,
+  entity_id: "ent-001",
+  entity_type: "email",
+  entity_value: "target@example.com",
+  raw_document_id: "doc-001",
+  evidence_spans: [mockEvidenceSpan],
+  llm_run_id: "run-001",
+  status: "open",
+  discovered_at: "2026-01-15T10:00:00+00:00",
+  created_at: "2026-01-15T10:00:00+00:00",
+};
+
+const mockRawDocumentSummary = {
+  id: "doc-001",
+  source_id: "src-001",
+  crawl_job_id: "job-001",
+  content_sha256: HASH,
+  content_type: "text/html",
+  byte_size: 1024,
+  has_normalized_text: true,
+  text_excerpt_preview: "Preview text...",
+  finding_count: 2,
+  captured_at: "2026-01-15T10:00:00+00:00",
+  created_at: "2026-01-15T10:00:00+00:00",
+};
+
+const mockRawDocumentList = { total: 1, items: [mockRawDocumentSummary] };
+
+const mockRawDocumentDetail = {
+  id: "doc-001",
+  source_id: "src-001",
+  crawl_job_id: "job-001",
+  content_sha256: HASH,
+  content_type: "text/html",
+  byte_size: 1024,
+  normalized_text_sha256: HASH,
+  text_excerpt: "Full text excerpt with mention of target@example.com in the content.",
+  metadata_json: { url: "http://example.onion/page", headers: {} },
+  captured_at: "2026-01-15T10:00:00+00:00",
+  created_at: "2026-01-15T10:00:00+00:00",
+  findings: [mockFinding],
+};
+
+const mockFindingsList = { total: 1, items: [mockFinding] };
+
+const mockParseTriggerResponse = { task_id: "task-001", document_id: "doc-001", status: "queued" as const, tenant_id: "tenant-001", detail: null };
+
+const mockParserRun = {
+  id: "run-001",
+  role: "implementer_surface",
+  task_type: "extraction" as const,
+  provider: "anthropic" as const,
+  model: "parser-model-a",
+  effort: "medium" as const,
+  prompt_tokens: 500,
+  completion_tokens: 200,
+  estimated_cost_usd: 0.003,
+  latency_ms: 1500,
+  attempts: 1,
+  fallback_depth: 0,
+  status: "succeeded",
+  error_detail: null,
+  created_at: "2026-01-15T10:00:00+00:00",
+};
+const mockParserRunList = { total: 1, items: [mockParserRun] };
+
 function respond(body: unknown, status = 200): typeof fetch {
   return async () =>
     new Response(typeof body === "string" ? body : JSON.stringify(body), {
@@ -338,6 +416,86 @@ describe("PR-06 Scout upstream helpers", () => {
     const { fetchScoutRuns } = await import("@/lib/upstream");
     const envelope = await fetchScoutRuns("http://api:8000", fetchImpl, 5000);
     expect(called).toBe("http://api:8000/api/v1/scout/runs");
+    expect(envelope.ok).toBe(true);
+  });
+});
+
+describe("PR-07 Parser upstream helpers", () => {
+  it("fetchParserDocuments calls correct path with query params", async () => {
+    let called = "";
+    const fetchImpl: typeof fetch = async (input) => {
+      called = String(input);
+      return respond(mockRawDocumentList)(input);
+    };
+    const { fetchParserDocuments } = await import("@/lib/upstream");
+    const envelope = await fetchParserDocuments("http://api:8000", fetchImpl, 5000, "?source_id=src-001&limit=50");
+    expect(called).toBe("http://api:8000/api/v1/parser/documents?source_id=src-001&limit=50");
+    expect(envelope.ok).toBe(true);
+  });
+
+  it("fetchParserDocumentDetail calls correct path with document ID", async () => {
+    let called = "";
+    const fetchImpl: typeof fetch = async (input) => {
+      called = String(input);
+      return respond(mockRawDocumentDetail)(input);
+    };
+    const { fetchParserDocumentDetail } = await import("@/lib/upstream");
+    const envelope = await fetchParserDocumentDetail("http://api:8000", "doc-001", fetchImpl, 5000);
+    expect(called).toBe("http://api:8000/api/v1/parser/documents/doc-001");
+    expect(envelope.ok).toBe(true);
+  });
+
+  it("fetchParserFindings calls correct path with query params", async () => {
+    let called = "";
+    const fetchImpl: typeof fetch = async (input) => {
+      called = String(input);
+      return respond(mockFindingsList)(input);
+    };
+    const { fetchParserFindings } = await import("@/lib/upstream");
+    const envelope = await fetchParserFindings("http://api:8000", fetchImpl, 5000, "?finding_type=darkweb_mention&severity=high");
+    expect(called).toBe("http://api:8000/api/v1/parser/findings?finding_type=darkweb_mention&severity=high");
+    expect(envelope.ok).toBe(true);
+  });
+
+  it("postParseDocument calls correct path with payload", async () => {
+    let called = "";
+    let calledBody: unknown;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      called = String(input);
+      calledBody = init?.body ? JSON.parse(init.body as string) : undefined;
+      return respond(mockParseTriggerResponse)(input);
+    };
+    const { postParseDocument } = await import("@/lib/upstream");
+    const envelope = await postParseDocument("http://api:8000", { document_id: "doc-001", force_deterministic: true }, fetchImpl, 5000);
+    expect(called).toBe("http://api:8000/api/v1/parser/parse");
+    expect(calledBody).toEqual({ document_id: "doc-001", force_deterministic: true });
+    expect(envelope.ok).toBe(true);
+  });
+
+  it("postParseDocument calls correct path without optional force_deterministic", async () => {
+    let called = "";
+    let calledBody: unknown;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      called = String(input);
+      calledBody = init?.body ? JSON.parse(init.body as string) : undefined;
+      return respond(mockParseTriggerResponse)(input);
+    };
+    const { postParseDocument } = await import("@/lib/upstream");
+    const envelope = await postParseDocument("http://api:8000", { document_id: "doc-001" }, fetchImpl, 5000);
+    expect(called).toBe("http://api:8000/api/v1/parser/parse");
+    expect(calledBody).toEqual({ document_id: "doc-001", force_deterministic: undefined });
+    expect(envelope.ok).toBe(true);
+  });
+
+  it("fetchParserRuns calls correct path with query params", async () => {
+    let called = "";
+    const fetchImpl: typeof fetch = async (input) => {
+      called = String(input);
+      return respond(mockParserRunList)(input);
+    };
+    const { fetchParserRuns } = await import("@/lib/upstream");
+    const envelope = await fetchParserRuns("http://api:8000", fetchImpl, 5000, "?limit=50");
+    expect(called).toBe("http://api:8000/api/v1/parser/runs?limit=50");
     expect(envelope.ok).toBe(true);
   });
 });

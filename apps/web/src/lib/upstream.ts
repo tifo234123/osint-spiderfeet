@@ -15,6 +15,11 @@ import {
   isScoutDiscoverResponse,
   isScoutRunListResponse,
   isRecord,
+  isRawDocumentListResponse,
+  isRawDocumentDetailResponse,
+  isExtractedFindingListResponse,
+  isParseTriggerResponse,
+  isParserRunListResponse,
 } from "@sentinelforge/shared-ts";
 import type { SchemaEnvelope } from "./schema";
 import type { StatusEnvelope, UpstreamEnvelope, UpstreamFailure } from "./status";
@@ -33,6 +38,11 @@ import type {
   CandidateApproveResponse,
   ScoutDiscoverResponse,
   ScoutRunListResponse,
+  RawDocumentListResponse,
+  RawDocumentDetailResponse,
+  ExtractedFindingListResponse,
+  ParseTriggerResponse,
+  ParserRunListResponse,
 } from "@sentinelforge/shared-ts";
 
 export const DEFAULT_API_INTERNAL_URL = "http://127.0.0.1:8000";
@@ -665,6 +675,117 @@ export function fetchScoutRuns(
       label: "scout-runs",
       model: "ScoutRunListResponse",
       guard: isScoutRunListResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+  );
+}
+
+// PR-07: AI Parser & Entity Extraction endpoints
+export type ParserDocumentsEnvelope = UpstreamEnvelope<RawDocumentListResponse>;
+export type ParserDocumentDetailEnvelope = UpstreamEnvelope<RawDocumentDetailResponse>;
+export type ParserFindingsEnvelope = UpstreamEnvelope<ExtractedFindingListResponse>;
+export type ParseTriggerEnvelope = UpstreamEnvelope<ParseTriggerResponse>;
+export type ParserRunsEnvelope = UpstreamEnvelope<ParserRunListResponse>;
+
+export interface ParseDocumentPayload {
+  document_id: string;
+  force_deterministic?: boolean;
+}
+
+export function fetchParserDocuments(
+  baseUrl: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+  queryString = "",
+): Promise<ParserDocumentsEnvelope> {
+  const suffix = queryString && queryString.startsWith("?") ? queryString : queryString ? `?${queryString}` : "";
+  return fetchUpstream(
+    {
+      path: `/api/v1/parser/documents${suffix}`,
+      label: "parser-documents",
+      model: "RawDocumentListResponse",
+      guard: isRawDocumentListResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+  );
+}
+
+export function fetchParserDocumentDetail(
+  baseUrl: string | null,
+  documentId: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<ParserDocumentDetailEnvelope> {
+  return fetchUpstream(
+    {
+      path: `/api/v1/parser/documents/${encodeURIComponent(documentId)}`,
+      label: "parser-document-detail",
+      model: "RawDocumentDetailResponse",
+      guard: isRawDocumentDetailResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+  );
+}
+
+export function fetchParserFindings(
+  baseUrl: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+  queryString = "",
+): Promise<ParserFindingsEnvelope> {
+  const suffix = queryString && queryString.startsWith("?") ? queryString : queryString ? `?${queryString}` : "";
+  return fetchUpstream(
+    {
+      path: `/api/v1/parser/findings${suffix}`,
+      label: "parser-findings",
+      model: "ExtractedFindingListResponse",
+      guard: isExtractedFindingListResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+  );
+}
+
+export function postParseDocument(
+  baseUrl: string | null,
+  payload: ParseDocumentPayload,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<ParseTriggerEnvelope> {
+  return postUpstream(
+    {
+      path: "/api/v1/parser/parse",
+      label: "parser-parse",
+      model: "ParseTriggerResponse",
+      guard: isParseTriggerResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+    payload,
+  );
+}
+
+export function fetchParserRuns(
+  baseUrl: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+  queryString = "",
+): Promise<ParserRunsEnvelope> {
+  const suffix = queryString && queryString.startsWith("?") ? queryString : queryString ? `?${queryString}` : "";
+  return fetchUpstream(
+    {
+      path: `/api/v1/parser/runs${suffix}`,
+      label: "parser-runs",
+      model: "ParserRunListResponse",
+      guard: isParserRunListResponse,
     },
     baseUrl,
     fetchImpl,

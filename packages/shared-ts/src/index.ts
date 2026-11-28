@@ -1078,3 +1078,226 @@ export function isScoutRunListResponse(value: unknown): value is ScoutRunListRes
     value.items.every(isScoutRunRecord)
   );
 }
+
+// ---------------------------------------------------------------- PR-07: AI Parser & Entity Extraction
+
+export interface RawDocumentSummary {
+  id: string;
+  source_id: string | null;
+  crawl_job_id: string | null;
+  content_sha256: string;
+  content_type: string;
+  byte_size: number;
+  has_normalized_text: boolean;
+  text_excerpt_preview: string | null;
+  finding_count: number;
+  captured_at: string;
+  created_at: string;
+}
+
+export interface RawDocumentListResponse {
+  total: number;
+  items: RawDocumentSummary[];
+}
+
+export interface ExtractedFindingRecord {
+  id: string;
+  finding_type: FindingType;
+  title: string;
+  summary: string;
+  severity: Severity;
+  risk_score: number;
+  risk_breakdown: Record<string, unknown>;
+  confidence: number;
+  entity_id: string | null;
+  entity_type: EntityType | null;
+  entity_value: string | null;
+  raw_document_id: string | null;
+  evidence_spans: EvidenceSpan[];
+  llm_run_id: string | null;
+  status: FindingStatus;
+  discovered_at: string;
+  created_at: string;
+}
+
+export interface ExtractedFindingListResponse {
+  total: number;
+  items: ExtractedFindingRecord[];
+}
+
+export interface RawDocumentDetailResponse {
+  id: string;
+  source_id: string | null;
+  crawl_job_id: string | null;
+  content_sha256: string;
+  content_type: string;
+  byte_size: number;
+  normalized_text_sha256: string | null;
+  text_excerpt: string | null;
+  metadata_json: Record<string, unknown>;
+  captured_at: string;
+  created_at: string;
+  findings: ExtractedFindingRecord[];
+}
+
+export interface ParseTriggerResponse {
+  task_id: string | null;
+  document_id: string;
+  status: "queued" | "unavailable";
+  tenant_id: string;
+  detail: string | null;
+}
+
+export interface ParserRunRecord {
+  id: string;
+  role: Role;
+  task_type: LLMTaskType;
+  provider: LLMProvider;
+  model: string;
+  effort: Effort;
+  prompt_tokens: number;
+  completion_tokens: number;
+  estimated_cost_usd: number;
+  latency_ms: number;
+  attempts: number;
+  fallback_depth: number;
+  status: string;
+  error_detail: string | null;
+  created_at: string;
+}
+
+export interface ParserRunListResponse {
+  total: number;
+  items: ParserRunRecord[];
+}
+
+// PR-07: Type guards for AI Parser & Entity Extraction
+
+function isNonEmptyRiskBreakdown(value: unknown): value is Record<string, unknown> {
+  return isRecord(value) && Object.keys(value).length > 0;
+}
+
+export function isRawDocumentSummary(value: unknown): value is RawDocumentSummary {
+  if (!isRecord(value)) return false;
+  return (
+    isNonEmptyString(value.id) &&
+    isNullableString(value.source_id) &&
+    isNullableString(value.crawl_job_id) &&
+    isSha256Hex(value.content_sha256) &&
+    isNonEmptyString(value.content_type) &&
+    isNonNegativeInteger(value.byte_size) &&
+    typeof value.has_normalized_text === "boolean" &&
+    isNullableString(value.text_excerpt_preview) &&
+    isNonNegativeInteger(value.finding_count) &&
+    isTimestamp(value.captured_at) &&
+    isTimestamp(value.created_at)
+  );
+}
+
+export function isRawDocumentListResponse(value: unknown): value is RawDocumentListResponse {
+  return (
+    isRecord(value) &&
+    isNonNegativeInteger(value.total) &&
+    Array.isArray(value.items) &&
+    value.items.every(isRawDocumentSummary)
+  );
+}
+
+export function isExtractedFindingRecord(value: unknown): value is ExtractedFindingRecord {
+  if (!isRecord(value)) return false;
+  const spans = value.evidence_spans;
+  return (
+    isNonEmptyString(value.id) &&
+    isFindingType(value.finding_type) &&
+    isNonEmptyString(value.title) &&
+    isNonEmptyString(value.summary) &&
+    isSeverity(value.severity) &&
+    isFiniteNumber(value.risk_score) &&
+    value.risk_score >= 0 &&
+    value.risk_score <= 100 &&
+    isNonEmptyRiskBreakdown(value.risk_breakdown) &&
+    isFiniteNumber(value.confidence) &&
+    value.confidence >= 0 &&
+    value.confidence <= 1 &&
+    isNullableString(value.entity_id) &&
+    (value.entity_type === null || isEntityType(value.entity_type)) &&
+    isNullableString(value.entity_value) &&
+    isNullableString(value.raw_document_id) &&
+    Array.isArray(spans) &&
+    spans.length >= 1 &&
+    spans.every(isEvidenceSpan) &&
+    isNullableString(value.llm_run_id) &&
+    isFindingStatus(value.status) &&
+    isTimestamp(value.discovered_at) &&
+    isTimestamp(value.created_at)
+  );
+}
+
+export function isExtractedFindingListResponse(value: unknown): value is ExtractedFindingListResponse {
+  return (
+    isRecord(value) &&
+    isNonNegativeInteger(value.total) &&
+    Array.isArray(value.items) &&
+    value.items.every(isExtractedFindingRecord)
+  );
+}
+
+export function isRawDocumentDetailResponse(value: unknown): value is RawDocumentDetailResponse {
+  if (!isRecord(value)) return false;
+  return (
+    isNonEmptyString(value.id) &&
+    isNullableString(value.source_id) &&
+    isNullableString(value.crawl_job_id) &&
+    isSha256Hex(value.content_sha256) &&
+    isNonEmptyString(value.content_type) &&
+    isNonNegativeInteger(value.byte_size) &&
+    isNullableString(value.normalized_text_sha256) &&
+    isNullableString(value.text_excerpt) &&
+    isRecord(value.metadata_json) &&
+    isTimestamp(value.captured_at) &&
+    isTimestamp(value.created_at) &&
+    Array.isArray(value.findings) &&
+    value.findings.every(isExtractedFindingRecord)
+  );
+}
+
+export function isParseTriggerResponse(value: unknown): value is ParseTriggerResponse {
+  if (!isRecord(value)) return false;
+  return (
+    (value.task_id === null || isNonEmptyString(value.task_id)) &&
+    isNonEmptyString(value.document_id) &&
+    (value.status === "queued" || value.status === "unavailable") &&
+    isNonEmptyString(value.tenant_id) &&
+    isNullableString(value.detail)
+  );
+}
+
+export function isParserRunRecord(value: unknown): value is ParserRunRecord {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    isRole(value.role) &&
+    isLLMTaskType(value.task_type) &&
+    isLLMProvider(value.provider) &&
+    isNonEmptyString(value.model) &&
+    isEffort(value.effort) &&
+    isNonNegativeInteger(value.prompt_tokens) &&
+    isNonNegativeInteger(value.completion_tokens) &&
+    isNonNegativeNumber(value.estimated_cost_usd) &&
+    isNonNegativeNumber(value.latency_ms) &&
+    isNonNegativeInteger(value.attempts) &&
+    isNonNegativeInteger(value.fallback_depth) &&
+    typeof value.status === "string" &&
+    isNullableString(value.error_detail) &&
+    isTimestamp(value.created_at)
+  );
+}
+
+export function isParserRunListResponse(value: unknown): value is ParserRunListResponse {
+  return (
+    isRecord(value) &&
+    isNonNegativeInteger(value.total) &&
+    Array.isArray(value.items) &&
+    value.items.every(isParserRunRecord)
+  );
+}

@@ -59,13 +59,15 @@ export const PLATFORM_MODULES: readonly PlatformModule[] = [
     label: "Dark Web Feed",
     code: "DWF",
     href: "/modules/darkweb",
-    state: "planned",
+    state: "live",
     summary: "Findings collected over isolated Tor circuits, each tied to verifiable evidence.",
-    backlogPr: "PR-03",
+    backlogPr: "PR-07",
     capabilities: [
       "Tor egress from the worker only, one circuit per source",
       "Evidence stored in MinIO with content hashes",
       "Readiness reports Tor bootstrap state",
+      "AI-extracted findings with evidence spans and risk scoring",
+      "LLM extraction audit trail with token/cost tracking",
     ],
   },
   {

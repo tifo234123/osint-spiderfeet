@@ -30,6 +30,8 @@ import {
   isDiscoveredVia,
   isEntityType,
   isEvidenceSpan,
+  isExtractedFindingListResponse,
+  isExtractedFindingRecord,
   isFindingStatus,
   isFindingType,
   isHealthLiveResponse,
@@ -39,9 +41,15 @@ import {
   isNetworkTier,
   isNotificationChannel,
   isNotificationStatus,
+  isParserRunListResponse,
+  isParserRunRecord,
+  isParseTriggerResponse,
   isProviderLookupState,
   isProviderLookupStatus,
   isPwnedPasswordResponse,
+  isRawDocumentDetailResponse,
+  isRawDocumentListResponse,
+  isRawDocumentSummary,
   isRiskLabel,
   isSchemaStatusResponse,
   isScoutDiscoverResponse,
@@ -67,8 +75,16 @@ import {
   type CandidateApproveResponse,
   type CrawlJobRecord,
   type CrawlJobListResponse,
+  type ExtractedFindingRecord,
+  type ExtractedFindingListResponse,
+  type ParserRunRecord,
+  type ParserRunListResponse,
+  type ParseTriggerResponse,
   type ProviderLookupStatus,
   type PwnedPasswordResponse,
+  type RawDocumentDetailResponse,
+  type RawDocumentListResponse,
+  type RawDocumentSummary,
   type RiskLabel,
   type ScoutDiscoverResponse,
   type ScoutRunListResponse,
@@ -78,6 +94,7 @@ import {
   type SourceRecord,
   type SourceListResponse,
   type StealerExposure,
+  type EntityType,
 } from "@sentinelforge/shared-ts";
 import { describe, expect, it } from "vitest";
 import { systemStatus } from "./fixtures";
@@ -1527,6 +1544,471 @@ describe("shared-ts PR-06 AI Scout types and guards", () => {
 
     it("rejects invalid items", () => {
       expect(isScoutRunListResponse({ total: 1, items: [{ id: "run-1" }] })).toBe(false);
+    });
+  });
+});
+
+const minimalEvidenceSpan = {
+  document_id: "evd-001",
+  start_char: 10,
+  end_char: 50,
+  excerpt_sha256: "a".repeat(64),
+};
+
+const minimalFinding: ExtractedFindingRecord = {
+  id: "fnd-001",
+  finding_type: "darkweb_mention",
+  title: "Dark Web Mention Found",
+  summary: "A mention of the target was found on a dark web forum.",
+  severity: "medium",
+  risk_score: 55.5,
+  risk_breakdown: { mention_count: 3, source_reliability: 0.7 },
+  confidence: 0.85,
+  entity_id: "ent-001",
+  entity_type: "email",
+  entity_value: "target@example.com",
+  raw_document_id: "doc-001",
+  evidence_spans: [minimalEvidenceSpan],
+  llm_run_id: "run-001",
+  status: "open",
+  discovered_at: "2026-01-15T10:00:00+00:00",
+  created_at: "2026-01-15T10:00:00+00:00",
+};
+
+const minimalRawDocumentSummary: RawDocumentSummary = {
+  id: "doc-001",
+  source_id: "src-001",
+  crawl_job_id: "job-001",
+  content_sha256: "a".repeat(64),
+  content_type: "text/html",
+  byte_size: 1024,
+  has_normalized_text: true,
+  text_excerpt_preview: "Preview text...",
+  finding_count: 2,
+  captured_at: "2026-01-15T10:00:00+00:00",
+  created_at: "2026-01-15T10:00:00+00:00",
+};
+
+const minimalRawDocumentListResponse: RawDocumentListResponse = {
+  total: 1,
+  items: [minimalRawDocumentSummary],
+};
+
+const minimalExtractedFindingListResponse: ExtractedFindingListResponse = {
+  total: 1,
+  items: [minimalFinding],
+};
+
+const minimalRawDocumentDetailResponse: RawDocumentDetailResponse = {
+  id: "doc-001",
+  source_id: "src-001",
+  crawl_job_id: "job-001",
+  content_sha256: "a".repeat(64),
+  content_type: "text/html",
+  byte_size: 1024,
+  normalized_text_sha256: "a".repeat(64),
+  text_excerpt: "Full text excerpt with mention of target@example.com in the content.",
+  metadata_json: { url: "http://example.onion/page", headers: {} },
+  captured_at: "2026-01-15T10:00:00+00:00",
+  created_at: "2026-01-15T10:00:00+00:00",
+  findings: [minimalFinding],
+};
+
+const minimalParseTriggerResponse: ParseTriggerResponse = {
+  task_id: "task-001",
+  document_id: "doc-001",
+  status: "queued",
+  tenant_id: "tenant-001",
+  detail: null,
+};
+
+const minimalParserRunRecord: ParserRunRecord = {
+  id: "run-001",
+  role: "implementer_surface",
+  task_type: "extraction",
+  provider: "anthropic",
+  model: "parser-model-a",
+  effort: "medium",
+  prompt_tokens: 500,
+  completion_tokens: 200,
+  estimated_cost_usd: 0.003,
+  latency_ms: 1500,
+  attempts: 1,
+  fallback_depth: 0,
+  status: "succeeded",
+  error_detail: null,
+  created_at: "2026-01-15T10:00:00+00:00",
+};
+
+const minimalParserRunListResponse: ParserRunListResponse = {
+  total: 1,
+  items: [minimalParserRunRecord],
+};
+
+describe("shared-ts PR-07 AI Parser & Entity Extraction types and guards", () => {
+  describe("isEvidenceSpan (reused from PR-02)", () => {
+    it("accepts a half-open span", () => {
+      expect(isEvidenceSpan(minimalEvidenceSpan)).toBe(true);
+    });
+
+    it("rejects an empty or inverted range, a negative start and a bad hash", () => {
+      expect(isEvidenceSpan({ ...minimalEvidenceSpan, end_char: 10 })).toBe(false);
+      expect(isEvidenceSpan({ ...minimalEvidenceSpan, start_char: -1 })).toBe(false);
+      expect(isEvidenceSpan({ ...minimalEvidenceSpan, start_char: 1.5 })).toBe(false);
+      expect(isEvidenceSpan({ ...minimalEvidenceSpan, excerpt_sha256: "A".repeat(64) })).toBe(false);
+    });
+  });
+
+  describe("isRawDocumentSummary guard", () => {
+    it("accepts a valid summary with all fields", () => {
+      expect(isRawDocumentSummary(minimalRawDocumentSummary)).toBe(true);
+    });
+
+    it("accepts nullable fields as null", () => {
+      expect(
+        isRawDocumentSummary({
+          ...minimalRawDocumentSummary,
+          source_id: null,
+          crawl_job_id: null,
+          text_excerpt_preview: null,
+        }),
+      ).toBe(true);
+    });
+
+    it("rejects non-hex content_sha256", () => {
+      expect(isRawDocumentSummary({ ...minimalRawDocumentSummary, content_sha256: "G".repeat(64) })).toBe(false);
+      expect(isRawDocumentSummary({ ...minimalRawDocumentSummary, content_sha256: "short" })).toBe(false);
+    });
+
+    it("rejects negative byte_size and finding_count", () => {
+      expect(isRawDocumentSummary({ ...minimalRawDocumentSummary, byte_size: -1 })).toBe(false);
+      expect(isRawDocumentSummary({ ...minimalRawDocumentSummary, finding_count: -1 })).toBe(false);
+    });
+
+    it("rejects non-integer byte_size and finding_count", () => {
+      expect(isRawDocumentSummary({ ...minimalRawDocumentSummary, byte_size: 100.5 })).toBe(false);
+      expect(isRawDocumentSummary({ ...minimalRawDocumentSummary, finding_count: 1.5 })).toBe(false);
+    });
+
+    it("rejects invalid timestamps", () => {
+      expect(isRawDocumentSummary({ ...minimalRawDocumentSummary, captured_at: "not-a-date" })).toBe(false);
+      expect(isRawDocumentSummary({ ...minimalRawDocumentSummary, created_at: "not-a-date" })).toBe(false);
+    });
+
+    it("accepts unknown keys (additive wire contract)", () => {
+      expect(isRawDocumentSummary({ ...minimalRawDocumentSummary, extra_field: "ignored" })).toBe(true);
+    });
+  });
+
+  describe("isRawDocumentListResponse guard", () => {
+    it("accepts a valid list response", () => {
+      expect(isRawDocumentListResponse(minimalRawDocumentListResponse)).toBe(true);
+    });
+
+    it("accepts empty list", () => {
+      expect(isRawDocumentListResponse({ total: 0, items: [] })).toBe(true);
+    });
+
+    it("rejects negative total", () => {
+      expect(isRawDocumentListResponse({ total: -1, items: [] })).toBe(false);
+    });
+
+    it("rejects non-array items", () => {
+      expect(isRawDocumentListResponse({ total: 1, items: "not-array" })).toBe(false);
+    });
+
+    it("rejects invalid items", () => {
+      expect(isRawDocumentListResponse({ total: 1, items: [{ id: "doc-1" }] })).toBe(false);
+    });
+  });
+
+  describe("isExtractedFindingRecord guard", () => {
+    it("accepts a valid finding with all fields", () => {
+      expect(isExtractedFindingRecord(minimalFinding)).toBe(true);
+    });
+
+    it("accepts all valid finding types", () => {
+      for (const type of ["breach_exposure", "darkweb_mention", "paste_leak", "stealer_log"] as const) {
+        expect(isExtractedFindingRecord({ ...minimalFinding, finding_type: type })).toBe(true);
+      }
+    });
+
+    it("accepts all valid severities", () => {
+      for (const severity of ["info", "low", "medium", "high", "critical"] as const) {
+        expect(isExtractedFindingRecord({ ...minimalFinding, severity })).toBe(true);
+      }
+    });
+
+    it("accepts all valid finding statuses", () => {
+      for (const status of ["open", "triaged", "resolved", "false_positive"] as const) {
+        expect(isExtractedFindingRecord({ ...minimalFinding, status })).toBe(true);
+      }
+    });
+
+    it("accepts all valid entity types", () => {
+      for (const entityType of ["email", "domain", "username", "phone", "ip", "hash", "keyword"] as const) {
+        expect(isExtractedFindingRecord({ ...minimalFinding, entity_type: entityType, entity_value: "test" })).toBe(true);
+      }
+    });
+
+    it("accepts null entity fields", () => {
+      expect(
+        isExtractedFindingRecord({
+          ...minimalFinding,
+          entity_id: null,
+          entity_type: null,
+          entity_value: null,
+        }),
+      ).toBe(true);
+    });
+
+    it("accepts null raw_document_id and llm_run_id", () => {
+      expect(
+        isExtractedFindingRecord({
+          ...minimalFinding,
+          raw_document_id: null,
+          llm_run_id: null,
+        }),
+      ).toBe(true);
+    });
+
+    it("rejects risk_score outside 0..100", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, risk_score: -1 })).toBe(false);
+      expect(isExtractedFindingRecord({ ...minimalFinding, risk_score: 101 })).toBe(false);
+      expect(isExtractedFindingRecord({ ...minimalFinding, risk_score: Number.NaN })).toBe(false);
+    });
+
+    it("rejects confidence outside 0..1", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, confidence: -0.1 })).toBe(false);
+      expect(isExtractedFindingRecord({ ...minimalFinding, confidence: 1.1 })).toBe(false);
+      expect(isExtractedFindingRecord({ ...minimalFinding, confidence: Number.NaN })).toBe(false);
+    });
+
+    it("rejects empty risk_breakdown", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, risk_breakdown: {} })).toBe(false);
+    });
+
+    it("rejects non-object risk_breakdown", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, risk_breakdown: "not-an-object" })).toBe(false);
+      expect(isExtractedFindingRecord({ ...minimalFinding, risk_breakdown: [] })).toBe(false);
+    });
+
+    it("rejects empty evidence_spans", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, evidence_spans: [] })).toBe(false);
+    });
+
+    it("rejects invalid evidence spans", () => {
+      expect(
+        isExtractedFindingRecord({
+          ...minimalFinding,
+          evidence_spans: [{ ...minimalEvidenceSpan, end_char: 10 }],
+        }),
+      ).toBe(false);
+    });
+
+    it("rejects invalid finding_type", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, finding_type: "invalid_type" })).toBe(false);
+    });
+
+    it("rejects invalid severity", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, severity: "unknown" })).toBe(false);
+    });
+
+    it("rejects invalid finding_status", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, status: "unknown" })).toBe(false);
+    });
+
+    it("rejects invalid entity_type", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, entity_type: "unknown" as EntityType, entity_value: "test" })).toBe(false);
+    });
+
+    it("rejects invalid timestamps", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, discovered_at: "not-a-date" })).toBe(false);
+      expect(isExtractedFindingRecord({ ...minimalFinding, created_at: "not-a-date" })).toBe(false);
+    });
+
+    it("accepts unknown keys (additive wire contract)", () => {
+      expect(isExtractedFindingRecord({ ...minimalFinding, extra_field: "ignored" })).toBe(true);
+    });
+  });
+
+  describe("isExtractedFindingListResponse guard", () => {
+    it("accepts a valid list response", () => {
+      expect(isExtractedFindingListResponse(minimalExtractedFindingListResponse)).toBe(true);
+    });
+
+    it("accepts empty list", () => {
+      expect(isExtractedFindingListResponse({ total: 0, items: [] })).toBe(true);
+    });
+
+    it("rejects negative total", () => {
+      expect(isExtractedFindingListResponse({ total: -1, items: [] })).toBe(false);
+    });
+
+    it("rejects non-array items", () => {
+      expect(isExtractedFindingListResponse({ total: 1, items: "not-array" })).toBe(false);
+    });
+
+    it("rejects invalid items", () => {
+      expect(isExtractedFindingListResponse({ total: 1, items: [{ id: "fnd-1" }] })).toBe(false);
+    });
+  });
+
+  describe("isRawDocumentDetailResponse guard", () => {
+    it("accepts a valid detail response", () => {
+      expect(isRawDocumentDetailResponse(minimalRawDocumentDetailResponse)).toBe(true);
+    });
+
+    it("accepts nullable fields as null", () => {
+      expect(
+        isRawDocumentDetailResponse({
+          ...minimalRawDocumentDetailResponse,
+          source_id: null,
+          crawl_job_id: null,
+          normalized_text_sha256: null,
+          text_excerpt: null,
+        }),
+      ).toBe(true);
+    });
+
+    it("rejects non-hex content_sha256", () => {
+      expect(isRawDocumentDetailResponse({ ...minimalRawDocumentDetailResponse, content_sha256: "G".repeat(64) })).toBe(false);
+    });
+
+    it("rejects negative byte_size", () => {
+      expect(isRawDocumentDetailResponse({ ...minimalRawDocumentDetailResponse, byte_size: -1 })).toBe(false);
+    });
+
+    it("rejects non-object metadata_json", () => {
+      expect(isRawDocumentDetailResponse({ ...minimalRawDocumentDetailResponse, metadata_json: "not-an-object" })).toBe(false);
+      expect(isRawDocumentDetailResponse({ ...minimalRawDocumentDetailResponse, metadata_json: [] })).toBe(false);
+    });
+
+    it("rejects invalid timestamps", () => {
+      expect(isRawDocumentDetailResponse({ ...minimalRawDocumentDetailResponse, captured_at: "not-a-date" })).toBe(false);
+      expect(isRawDocumentDetailResponse({ ...minimalRawDocumentDetailResponse, created_at: "not-a-date" })).toBe(false);
+    });
+
+    it("rejects invalid findings array", () => {
+      expect(isRawDocumentDetailResponse({ ...minimalRawDocumentDetailResponse, findings: "not-an-array" })).toBe(false);
+      expect(isRawDocumentDetailResponse({ ...minimalRawDocumentDetailResponse, findings: [{ id: "fnd-1" }] })).toBe(false);
+    });
+
+    it("accepts unknown keys (additive wire contract)", () => {
+      expect(isRawDocumentDetailResponse({ ...minimalRawDocumentDetailResponse, extra_field: "ignored" })).toBe(true);
+    });
+  });
+
+  describe("isParseTriggerResponse guard", () => {
+    it("accepts a valid queued response", () => {
+      expect(isParseTriggerResponse(minimalParseTriggerResponse)).toBe(true);
+    });
+
+    it("accepts unavailable status with null task_id", () => {
+      expect(
+        isParseTriggerResponse({
+          ...minimalParseTriggerResponse,
+          status: "unavailable",
+          task_id: null,
+        }),
+      ).toBe(true);
+    });
+
+    it("accepts non-null detail", () => {
+      expect(isParseTriggerResponse({ ...minimalParseTriggerResponse, detail: "service busy" })).toBe(true);
+    });
+
+    it("rejects invalid status", () => {
+      expect(isParseTriggerResponse({ ...minimalParseTriggerResponse, status: "running" })).toBe(false);
+    });
+
+    it("rejects empty document_id", () => {
+      expect(isParseTriggerResponse({ ...minimalParseTriggerResponse, document_id: "" })).toBe(false);
+    });
+
+    it("rejects empty tenant_id", () => {
+      expect(isParseTriggerResponse({ ...minimalParseTriggerResponse, tenant_id: "" })).toBe(false);
+    });
+
+    it("accepts unknown keys (additive wire contract)", () => {
+      expect(isParseTriggerResponse({ ...minimalParseTriggerResponse, extra_field: "ignored" })).toBe(true);
+    });
+  });
+
+  describe("isParserRunRecord guard", () => {
+    it("accepts a valid extraction run record", () => {
+      expect(isParserRunRecord(minimalParserRunRecord)).toBe(true);
+    });
+
+    it("accepts all valid task types", () => {
+      for (const taskType of ["architecture", "discovery", "extraction", "triage", "narrative", "review", "health_probe"] as const) {
+        expect(isParserRunRecord({ ...minimalParserRunRecord, task_type: taskType })).toBe(true);
+      }
+    });
+
+    it("accepts all valid providers", () => {
+      for (const provider of ["anthropic", "nvidia", "gemini"] as const) {
+        expect(isParserRunRecord({ ...minimalParserRunRecord, provider })).toBe(true);
+      }
+    });
+
+    it("accepts all valid efforts", () => {
+      for (const effort of ["low", "medium", "high"] as const) {
+        expect(isParserRunRecord({ ...minimalParserRunRecord, effort })).toBe(true);
+      }
+    });
+
+    it("accepts all valid roles", () => {
+      for (const role of ["architect", "scout", "implementer_core", "implementer_surface", "corpus_analyst", "verifier", "reviewer", "redteamer"] as const) {
+        expect(isParserRunRecord({ ...minimalParserRunRecord, role })).toBe(true);
+      }
+    });
+
+    it("accepts null error_detail", () => {
+      expect(isParserRunRecord({ ...minimalParserRunRecord, error_detail: null })).toBe(true);
+      expect(isParserRunRecord({ ...minimalParserRunRecord, error_detail: "some error" })).toBe(true);
+    });
+
+    it("rejects negative counters", () => {
+      expect(isParserRunRecord({ ...minimalParserRunRecord, prompt_tokens: -1 })).toBe(false);
+      expect(isParserRunRecord({ ...minimalParserRunRecord, completion_tokens: -1 })).toBe(false);
+      expect(isParserRunRecord({ ...minimalParserRunRecord, attempts: -1 })).toBe(false);
+      expect(isParserRunRecord({ ...minimalParserRunRecord, fallback_depth: -1 })).toBe(false);
+    });
+
+    it("rejects negative cost/latency", () => {
+      expect(isParserRunRecord({ ...minimalParserRunRecord, estimated_cost_usd: -1 })).toBe(false);
+      expect(isParserRunRecord({ ...minimalParserRunRecord, latency_ms: -1 })).toBe(false);
+    });
+
+    it("rejects invalid timestamp", () => {
+      expect(isParserRunRecord({ ...minimalParserRunRecord, created_at: "not-a-date" })).toBe(false);
+    });
+
+    it("accepts unknown keys (additive wire contract)", () => {
+      expect(isParserRunRecord({ ...minimalParserRunRecord, extra_field: "ignored" })).toBe(true);
+    });
+  });
+
+  describe("isParserRunListResponse guard", () => {
+    it("accepts a valid list response", () => {
+      expect(isParserRunListResponse(minimalParserRunListResponse)).toBe(true);
+    });
+
+    it("accepts empty list", () => {
+      expect(isParserRunListResponse({ total: 0, items: [] })).toBe(true);
+    });
+
+    it("rejects negative total", () => {
+      expect(isParserRunListResponse({ total: -1, items: [] })).toBe(false);
+    });
+
+    it("rejects non-array items", () => {
+      expect(isParserRunListResponse({ total: 1, items: "not-array" })).toBe(false);
+    });
+
+    it("rejects invalid items", () => {
+      expect(isParserRunListResponse({ total: 1, items: [{ id: "run-1" }] })).toBe(false);
     });
   });
 });

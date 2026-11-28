@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -60,6 +61,8 @@ from .crawler import (
 from .crawler.runner import CheckpointHook, PageFetcher
 from .crawler.state import checkpoint_key
 from .crawler.warc_writer import ObjectWriter
+from .parser import DocumentParser, InMemoryParserStore, ParserStore, PostgresParserStore
+from .parser.store import ObjectReader
 from .scout import (
     AhmiaSearcher,
     DiscoveredCandidate,
@@ -1026,5 +1029,138 @@ def _scout_summary(
         "candidates_skipped": candidates_skipped,
         "pending_review_count": pending_review_count,
         "llm_run_id": llm_run_id,
+        "timestamp": datetime.now(UTC).isoformat(),
+    }
+
+
+# ---------------------------------------------------------------- document parsing
+
+
+def build_parser_store(settings: SharedSettings) -> ParserStore:
+    if not settings.database_url:
+        log.warning("parser_store_process_local", reason="DATABASE_URL is not set")
+        return InMemoryParserStore()
+    return PostgresParserStore(settings.database_url, minio=build_text_reader(settings))
+
+
+def build_text_reader(settings: SharedSettings) -> ObjectReader | None:
+    """None without MinIO: the store then parses the excerpt kept on the document row."""
+    if not settings.minio_endpoint:
+        log.warning("parser_full_text_unavailable", reason="MINIO_ENDPOINT is not set")
+        return None
+    from minio import Minio
+
+    secret = settings.minio_root_password
+    return Minio(
+        settings.minio_endpoint,
+        access_key=settings.minio_root_user,
+        secret_key=secret.get_secret_value() if secret is not None else "",
+        secure=settings.minio_secure,
+    )
+
+
+def _canonical_uuid(value: str, what: str) -> str:
+    try:
+        return str(uuid.UUID(value))
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ValueError(f"{what} must be a UUID") from exc
+
+
+@app.task(name="sentinelforge.parse_document")
+def parse_document(
+    tenant_id: str, document_id: str, force_deterministic: bool = False
+) -> dict[str, Any]:
+    """Extracts grounded findings from one text-bearing raw document and stores them.
+
+    ``status`` is ``not_found`` for a document that does not exist for the tenant or has
+    no normalized text. Re-parsing a document adds no duplicate finding."""
+    tenant = _canonical_uuid(tenant_id, "tenant_id")
+    document = _canonical_uuid(document_id, "document_id")
+    summary = asyncio.run(
+        _parse_document(get_settings(), tenant, document, bool(force_deterministic))
+    )
+    log.info(
+        "parse_document",
+        status=summary["status"],
+        extraction_mode=summary["extraction_mode"],
+        chunks_processed=summary["chunks_processed"],
+        findings_upserted=summary["findings_upserted"],
+        dropped_unverified_records=summary["dropped_unverified_records"],
+    )
+    return summary
+
+
+async def _parse_document(
+    settings: SharedSettings, tenant_id: str, document_id: str, force_deterministic: bool
+) -> dict[str, Any]:
+    store = build_parser_store(settings)
+    try:
+        document = await store.load_document(tenant_id, document_id)
+        if document is None:
+            return _parse_summary(tenant_id, document_id, "not_found")
+        if force_deterministic:
+            result = await DocumentParser.from_settings(None, settings).parse(
+                document_id, document.text, force_deterministic=True
+            )
+        else:
+            async with build_router(settings) as router:
+                result = await DocumentParser.from_settings(router, settings).parse(
+                    document_id, document.text
+                )
+        run_ids = [await store.record_llm_run(tenant_id, audit) for audit in result.llm_runs]
+        succeeded = next(
+            (
+                run_id
+                for run_id, audit in zip(run_ids, result.llm_runs, strict=True)
+                if audit.status.value == "succeeded"
+            ),
+            None,
+        )
+        entities, findings = await store.persist_findings(
+            tenant_id, document_id, result.findings, succeeded
+        )
+        return _parse_summary(
+            tenant_id,
+            document_id,
+            "completed",
+            extraction_mode=result.extraction_mode,
+            text_source=document.source,
+            chunks_processed=result.chunks_processed,
+            chunks_truncated=result.chunks_truncated,
+            entities_upserted=entities,
+            findings_upserted=findings,
+            dropped_unverified_records=result.dropped_unverified_records,
+            llm_run_ids=run_ids,
+        )
+    finally:
+        await store.close()
+
+
+def _parse_summary(
+    tenant_id: str,
+    document_id: str,
+    status: str,
+    *,
+    extraction_mode: str | None = None,
+    text_source: str | None = None,
+    chunks_processed: int = 0,
+    chunks_truncated: bool = False,
+    entities_upserted: int = 0,
+    findings_upserted: int = 0,
+    dropped_unverified_records: int = 0,
+    llm_run_ids: list[str] | None = None,
+) -> dict[str, Any]:
+    return {
+        "tenant_id": tenant_id,
+        "document_id": document_id,
+        "status": status,
+        "extraction_mode": extraction_mode,
+        "text_source": text_source,
+        "chunks_processed": chunks_processed,
+        "chunks_truncated": chunks_truncated,
+        "entities_upserted": entities_upserted,
+        "findings_upserted": findings_upserted,
+        "dropped_unverified_records": dropped_unverified_records,
+        "llm_run_ids": list(llm_run_ids or []),
         "timestamp": datetime.now(UTC).isoformat(),
     }
