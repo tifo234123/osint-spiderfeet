@@ -381,7 +381,7 @@ class CrawlerService:
             operator = User(
                 id=operator_id,
                 tenant_id=self.tenant_id,
-                email=f"operator+{str(self.tenant_id)[:8]}@sentinelforge.local",
+                email=f"operator+{self.tenant_id}@sentinelforge.local",
                 password_hash=_SYSTEM_OPERATOR_PASSWORD_HASH,
                 role=UserRole.ADMIN,
                 is_active=True,

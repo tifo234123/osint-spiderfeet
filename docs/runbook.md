@@ -292,6 +292,38 @@ The crawl engine collects approved clearnet and `.onion` sources over per-source
   - Worker fails with `MINIO_ENDPOINT is not set` or WARC upload error: verify MinIO readiness (section 6.4) and that the object-locked `MINIO_BUCKET_WARC` bucket exists.
   - Job stops with `stop_reason: "politeness_timeout"` or `"tor_unavailable"`: check Redis connectivity (section 6.3), `politeness_delay_seconds` vs `max_wait_seconds`, and Tor bootstrap/circuit health (section 6.8); resume from the returned `next_checkpoint`.
 
+### 6.11 AI Scout Discovery & Human Approval (PR-06)
+
+AI Scout finds where the organization's own assets (domains, employee email addresses, declared keywords) are leaked or discussed and proposes them as monitoring sources. It is defensive: it only reads publicly reachable pages, never buys data, never authenticates with credentials it does not own, never posts, never interacts with sellers, and never attempts account takeover. Every candidate reaches the database through a human approval gate before it can be crawled.
+
+- Contract: `docs/contracts/pr-06-scout-contract.md` (architecture, API wire schemas, database invariants verbatim, threat model). Schema is PR-02 revision `0004` (`source_candidates`, `sources`); no migration ships with PR-06.
+- Environment knobs (`.env`; model IDs live only here, never in code):
+  - `SCOUT_MAX_CANDIDATES_PER_RUN` — cap of candidates scored per discovery run (default 50).
+  - `SCOUT_MAX_QUERY_RESULTS` — max Ahmia results per query (default 50).
+  - `SCOUT_LINK_GRAPH_MAX_DEPTH` — link-graph BFS depth from approved sources (default 2).
+  - `SCOUT_LINK_GRAPH_MAX_PAGES_PER_SEED` — pages fetched per approved source in link-graph mode (default 20).
+  - `SCOUT_FRESHNESS_HALF_LIFE_DAYS` — freshness exponential-decay half-life (default 14).
+
+#### Operator workflow
+
+1. **Trigger discovery** — `POST /api/v1/scout/discover` (optional body `{"max_candidates": 50, "include_seeds": false}`) enqueues the Celery task `sentinelforge.scout_discover` with `{tenant_id, max_candidates, include_seeds}`. Returns 202 `{"task_id": "<id>" | null, "status": "queued" | "unavailable", "tenant_id": "<uuid>", "detail": null | "<reason>"}`. When the tenant has no enabled `watchlist` rows and `include_seeds` is false, the worker completes cleanly with `status: "no_watch_terms"`. With no LLM provider configured, the router uses the deterministic watch-term query set without calling any provider.
+2. **Inspect the queue** — `GET /api/v1/scout/candidates?status=pending_review&min_score=0.5&limit=50&offset=0`. Returns `{total, items}` where each item shows URL/handle, the three signals, `composite_score`, `reasoning`, `discovered_via`, `discovery_query`, and `evidence_doc_ids`.
+3. **Review** — check the 3-signal score (`watch_term_hit_rate · 0.5 + freshness · 0.25 + centrality · 0.25`) against the model's `reasoning`; open the evidence documents through the api's presigned URLs. Freshness is computed from extracted post/page timestamps (`<time datetime>`, published meta tags, or `Last-Modified`) and defaults to `0.0` when absent so zero-watch-term candidates cannot reach `>= 0.5` from clock-now rounding. A candidate below `0.5` is stored as `discovered` and can never be approved.
+4. **Decide** — `POST /api/v1/scout/candidates/{candidate_id}/approve` (body `CandidateApproveRequest`: `name`, `politeness_delay_seconds`, `max_circuits_per_source`, `clearnet_fallback_allowed`, `enabled`) atomically promotes `discovered`, `pending_review`, or `rejected` candidates (`composite_score >= 0.5`) to `sources` with `candidate_id`, `approved_by`, `approved_at`, and an `audit_log` `source_candidate.approve` row in one transaction (201 `{candidate, source}`). `POST /api/v1/scout/candidates/{candidate_id}/reject` sets `status = rejected` (`source_candidate.reject`); `POST /api/v1/scout/candidates/{candidate_id}/quarantine` sets `status = quarantined` (`source_candidate.quarantine`, held out of crawling and the link graph, and blocked from approval with `409`).
+5. **Inspect runs** — `GET /api/v1/scout/runs?limit=25&offset=0` shows run history (`{total, items}`) backed by `llm_runs` rows (`role = 'scout'`); status consistency is enforced by `ck_llm_runs_status_consistent`.
+6. **Verify in the UI** — open `http://127.0.0.1:3000/modules/sources`; the AI Scout Queue and Discovery Runs tabs proxy through same-origin `/api/scout/*` routes with `Cache-Control: no-store`.
+
+#### Troubleshooting
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Worker returns `status: "no_watch_terms"` on `sentinelforge.scout_discover` | Tenant has no enabled `watchlist` rows and `include_seeds` is false | Add enabled rows to `watchlist` (domains, emails, keywords) for the tenant, or pass `include_seeds: true`, then retry. |
+| `POST /api/v1/scout/discover` returns `status: "unavailable"` | Celery broker is unconfigured or unreachable | Check `CELERY_BROKER_URL` and Redis health (section 6.3). |
+| Discovery runs but produces no candidates | LLM provider unconfigured or Tor unavailable | The unconfigured-provider path uses the deterministic watch-term query set. When `TOR_ENABLED=true`, both Ahmia (`scout-ahmia`) and link-graph BFS (strictly on already-approved `.onion` hosts, streaming 512 KiB cap via `httpx.stream` / `TorHttpClient.get_capped`) route over Tor; confirm Tor bootstrap (`dc exec tor /entrypoint.sh healthcheck`, section 6.8). |
+| `HTTP 422` on `POST /api/v1/scout/candidates/{candidate_id}/approve` | `composite_score < 0.5` or network-tier policy violation | `ck_source_candidates_approval_requires_threshold` blocks approval below `0.5`; `tor_onion` forbids `clearnet_fallback_allowed=true` and requires `max_circuits_per_source >= 1`. |
+| `HTTP 409` on `POST /api/v1/scout/candidates/{candidate_id}/approve|reject|quarantine` | Candidate is already approved, quarantined (on approve), or a source already exists for its canonical URL | Already-approved candidates cannot be re-approved, rejected, or quarantined; quarantined candidates cannot be approved (`quarantined candidate cannot be approved`). Manage promoted sources in the Sources tab. |
+| Tor unavailable during Scout discovery | `tor` service down or not bootstrapped | When `TOR_ENABLED=true`, Ahmia searches also route over Tor (`scout-ahmia`) so watch terms are not exposed to clearnet, meaning a Tor outage pauses both Ahmia and link-graph gathering until Tor recovers (link-graph BFS only fetches already-approved `.onion` hosts and never leaks to clearnet). Check `dc ps tor`, `dc logs tor`, and `/api/v1/tor/health` (section 6.8). |
+
 ## 7. Rollback
 
 Decide first whether the bad change touched the database schema. The PR's **Migrations** section says so.

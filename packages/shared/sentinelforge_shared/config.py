@@ -149,6 +149,13 @@ class SharedSettings(BaseSettings):
     password_hmac_key: SecretStr | None = None
     corpus_import_allowed_roots: str = "/tmp/sentinelforge-imports"  # noqa: S108
 
+    # source discovery
+    scout_max_candidates_per_run: int = Field(default=50, ge=1, le=200)
+    scout_max_query_results: int = Field(default=50, ge=1, le=200)
+    scout_link_graph_max_depth: int = Field(default=2, ge=1, le=2)
+    scout_link_graph_max_pages_per_seed: int = Field(default=20, ge=1, le=100)
+    scout_freshness_half_life_days: int = Field(default=14, ge=1, le=365)
+
     @field_validator(*_SECRET_FIELDS, mode="before")
     @classmethod
     def _blank_secret_is_unset(cls, value: Any) -> Any:

@@ -33,6 +33,7 @@ from sentinelforge_shared.tor import (
     TorHttpClient,
     check_tor_health,
     is_onion,
+    socks_proxy_url,
     target_host,
     validate_source_id,
 )
@@ -59,6 +60,21 @@ from .crawler import (
 from .crawler.runner import CheckpointHook, PageFetcher
 from .crawler.state import checkpoint_key
 from .crawler.warc_writer import ObjectWriter
+from .scout import (
+    AhmiaSearcher,
+    DiscoveredCandidate,
+    InMemoryScoutStore,
+    LinkGraphCrawler,
+    PostgresScoutStore,
+    ScoredCandidate,
+    ScoutStore,
+    all_seeds,
+    merge_candidates,
+    propose_queries,
+    score_candidates,
+    seed_candidates,
+)
+from .scout.query_proposer import DEFAULT_MAX_QUERIES
 
 log = structlog.get_logger(__name__)
 
@@ -851,3 +867,164 @@ _BREACH_LOOKUPS: Final[
     BreachSourceProvider.HUDSONROCK: _hudsonrock,
     BreachSourceProvider.HIBP: _hibp,
 }
+
+
+# ---------------------------------------------------------------- source discovery
+
+SCOUT_AHMIA_SOURCE_ID: Final = "scout-ahmia"
+SCOUT_MAX_CANDIDATES: Final = 200
+
+
+def build_scout_store(settings: SharedSettings) -> ScoutStore:
+    if not settings.database_url:
+        log.warning("scout_store_process_local", reason="DATABASE_URL is not set")
+        return InMemoryScoutStore()
+    return PostgresScoutStore(settings.database_url)
+
+
+def build_ahmia_client(settings: SharedSettings) -> httpx.AsyncClient:
+    """Over Tor when enabled, so the index never sees the worker ask about a tenant's terms."""
+    proxy = (
+        socks_proxy_url(settings, circuit_manager().credentials(SCOUT_AHMIA_SOURCE_ID))
+        if settings.tor_enabled
+        else None
+    )
+    return httpx.AsyncClient(proxy=proxy, timeout=30.0, follow_redirects=False, trust_env=False)
+
+
+def build_scout_tor_fetcher(settings: SharedSettings, source_id: str) -> PageFetcher:
+    return TorHttpClient(settings, circuit_manager(), source_id)
+
+
+@app.task(name="sentinelforge.scout_discover")
+def scout_discover(
+    tenant_id: str, max_candidates: int | None = None, include_seeds: bool = False
+) -> dict[str, Any]:
+    """Proposes candidate sources for review; nothing it writes is eligible to be crawled."""
+    settings = get_settings()
+    limit = settings.scout_max_candidates_per_run if max_candidates is None else max_candidates
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not 1 <= limit <= SCOUT_MAX_CANDIDATES
+    ):
+        raise ValueError(f"max_candidates must be an integer between 1 and {SCOUT_MAX_CANDIDATES}")
+    if not isinstance(tenant_id, str) or not tenant_id.strip():
+        raise ValueError("tenant_id must be a non-empty string")
+    summary = asyncio.run(_scout_discover(settings, tenant_id, limit, bool(include_seeds)))
+    log.info(
+        "scout_discover",
+        status=summary["status"],
+        queries_proposed=summary["queries_proposed"],
+        candidates_discovered=summary["candidates_discovered"],
+        candidates_upserted=summary["candidates_upserted"],
+        candidates_skipped=summary["candidates_skipped"],
+        pending_review_count=summary["pending_review_count"],
+    )
+    return summary
+
+
+async def _scout_discover(
+    settings: SharedSettings, tenant_id: str, limit: int, include_seeds: bool
+) -> dict[str, Any]:
+    store = build_scout_store(settings)
+    try:
+        watch_terms = await store.load_watch_terms(tenant_id)
+        if not watch_terms and not include_seeds:
+            return _scout_summary(tenant_id, "no_watch_terms")
+
+        queries: list[str] = []
+        query_source = "none"
+        llm_run_id: str | None = None
+        if watch_terms:
+            async with build_router(settings) as router:
+                proposal = await propose_queries(
+                    router, watch_terms, max_queries=DEFAULT_MAX_QUERIES
+                )
+            queries = [q.query for q in proposal.queries]
+            query_source = proposal.source
+            if proposal.llm_run is not None:
+                llm_run_id = await store.record_llm_run(tenant_id, proposal.llm_run)
+
+        found: list[DiscoveredCandidate] = []
+        if queries:
+            found.extend(await _search_ahmia(settings, queries))
+        if watch_terms:
+            crawler = LinkGraphCrawler(
+                lambda source_id: build_scout_tor_fetcher(settings, source_id),
+                max_depth=settings.scout_link_graph_max_depth,
+                max_pages_per_seed=settings.scout_link_graph_max_pages_per_seed,
+            )
+            found.extend(await crawler.crawl(await store.load_approved_onion_sources(tenant_id)))
+        if include_seeds:
+            found.extend(seed_candidates(all_seeds()))
+
+        candidates = merge_candidates(found)
+        scored = score_candidates(
+            candidates,
+            watch_terms,
+            half_life_days=settings.scout_freshness_half_life_days,
+            llm_run_id=llm_run_id if query_source == "llm" else None,
+        )[:limit]
+        upserted: list[ScoredCandidate] = []
+        skipped = 0
+        for candidate in scored:
+            try:
+                await store.upsert_candidate(tenant_id, candidate)
+            except ValueError as exc:
+                skipped += 1
+                log.warning("scout_candidate_skipped", error=type(exc).__name__)
+                continue
+            upserted.append(candidate)
+        return _scout_summary(
+            tenant_id,
+            "completed",
+            queries_proposed=len(queries),
+            query_source=query_source,
+            candidates_discovered=len(candidates),
+            candidates_upserted=len(upserted),
+            candidates_skipped=skipped,
+            pending_review_count=sum(1 for c in upserted if c.status.value == "pending_review"),
+            llm_run_id=llm_run_id,
+        )
+    finally:
+        await store.close()
+
+
+async def _search_ahmia(settings: SharedSettings, queries: list[str]) -> list[DiscoveredCandidate]:
+    found: list[DiscoveredCandidate] = []
+    async with build_ahmia_client(settings) as client:
+        searcher = AhmiaSearcher(client, max_results=settings.scout_max_query_results)
+        for query in queries:
+            try:
+                found.extend(await searcher.search(query))
+            except httpx.HTTPError as exc:
+                # Never the exception text: it carries the request URL and so the query.
+                log.warning("scout_ahmia_failed", error=type(exc).__name__)
+    return found
+
+
+def _scout_summary(
+    tenant_id: str,
+    status: str,
+    *,
+    queries_proposed: int = 0,
+    query_source: str = "none",
+    candidates_discovered: int = 0,
+    candidates_upserted: int = 0,
+    candidates_skipped: int = 0,
+    pending_review_count: int = 0,
+    llm_run_id: str | None = None,
+) -> dict[str, Any]:
+    return {
+        "tenant_id": tenant_id,
+        "status": status,
+        "queries_proposed": queries_proposed,
+        "query_source": query_source,
+        "candidates_discovered": candidates_discovered,
+        "candidates_upserted": candidates_upserted,
+        "candidates_skipped": candidates_skipped,
+        "pending_review_count": pending_review_count,
+        "llm_run_id": llm_run_id,
+        "timestamp": datetime.now(UTC).isoformat(),
+    }

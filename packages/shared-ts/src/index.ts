@@ -48,6 +48,9 @@ export const CANDIDATE_STATUSES = [
 ] as const;
 export type CandidateStatus = (typeof CANDIDATE_STATUSES)[number];
 
+export const DISCOVERED_VIA = ["query", "link_graph", "seed"] as const;
+export type DiscoveredVia = (typeof DISCOVERED_VIA)[number];
+
 export const DEPENDENCY_CHECK_STATUSES = ["ok", "error", "unconfigured"] as const;
 export type DependencyCheckStatus = (typeof DEPENDENCY_CHECK_STATUSES)[number];
 
@@ -448,7 +451,7 @@ const SHA256_HEX = /^[0-9a-f]{64}$/;
 // Pydantic's AwareDatetime rejects a timestamp without an offset.
 const AWARE_ISO_DATETIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})$/i;
 
-function isRecord(value: unknown): value is UnknownRecord {
+export function isRecord(value: unknown): value is UnknownRecord {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -908,5 +911,170 @@ export function isCrawlJobListResponse(value: unknown): value is CrawlJobListRes
     isNonNegativeInteger(value.total) &&
     Array.isArray(value.items) &&
     value.items.every(isCrawlJobRecord)
+  );
+}
+
+// PR-06: AI Scout Dark-Web Source Discovery wire shapes
+export interface SourceCandidateRecord {
+  id: string;
+  source_type: SourceType;
+  network_tier: NetworkTier;
+  canonical_url_or_handle: string;
+  discovered_via: DiscoveredVia;
+  discovery_query: string | null;
+  reasoning: string;
+  watch_term_hit_rate: number;
+  freshness_score: number;
+  link_centrality_score: number;
+  composite_score: number;
+  admission_threshold: number;
+  auto_scrape_eligible: boolean;
+  status: CandidateStatus;
+  tor_circuit_isolation_required: boolean;
+  evidence_doc_ids: string[];
+  llm_run_id: string | null;
+  discovered_at: string;
+}
+
+export interface SourceCandidateListResponse {
+  total: number;
+  items: SourceCandidateRecord[];
+}
+
+export interface CandidateApproveResponse {
+  candidate: SourceCandidateRecord;
+  source: SourceRecord;
+}
+
+export interface ScoutDiscoverResponse {
+  task_id: string | null;
+  status: "queued" | "unavailable";
+  tenant_id: string;
+  detail: string | null;
+}
+
+export interface ScoutRunRecord {
+  id: string;
+  task_type: LLMTaskType;
+  provider: LLMProvider;
+  model: string;
+  effort: Effort;
+  prompt_tokens: number;
+  completion_tokens: number;
+  estimated_cost_usd: number;
+  latency_ms: number;
+  attempts: number;
+  fallback_depth: number;
+  status: string;
+  error_detail: string | null;
+  created_at: string;
+}
+
+export interface ScoutRunListResponse {
+  total: number;
+  items: ScoutRunRecord[];
+}
+
+// PR-06: Type guards for AI Scout
+export const isDiscoveredVia = (value: unknown): value is DiscoveredVia =>
+  isMember(DISCOVERED_VIA, value);
+
+function isUnitInterval(value: unknown): value is number {
+  return isFiniteNumber(value) && value >= 0 && value <= 1;
+}
+
+export function isSourceCandidateRecord(value: unknown): value is SourceCandidateRecord {
+  if (!isRecord(value)) return false;
+  const networkTier = value.network_tier;
+  const autoScrape = value.auto_scrape_eligible;
+  const composite = value.composite_score;
+  const status = value.status;
+  const discoveredVia = value.discovered_via;
+  const discoveryQuery = value.discovery_query;
+  const admissionThreshold = value.admission_threshold;
+  const torIsolation = value.tor_circuit_isolation_required;
+
+  return (
+    isNonEmptyString(value.id) &&
+    isSourceType(value.source_type) &&
+    isNetworkTier(networkTier) &&
+    isNonEmptyString(value.canonical_url_or_handle) &&
+    isDiscoveredVia(discoveredVia) &&
+    (discoveryQuery === null || typeof discoveryQuery === "string") &&
+    (discoveredVia !== "query" || isNonEmptyString(discoveryQuery)) &&
+    typeof value.reasoning === "string" &&
+    isUnitInterval(value.watch_term_hit_rate) &&
+    isUnitInterval(value.freshness_score) &&
+    isUnitInterval(value.link_centrality_score) &&
+    isFiniteNumber(composite) &&
+    composite >= 0 &&
+    composite <= 1 &&
+    isFiniteNumber(admissionThreshold) &&
+    admissionThreshold === 0.5 &&
+    typeof autoScrape === "boolean" &&
+    isCandidateStatus(status) &&
+    typeof torIsolation === "boolean" &&
+    (networkTier !== "tor_onion" || torIsolation === true) &&
+    (autoScrape === false || (composite >= 0.5 && status === "approved")) &&
+    (status !== "approved" || composite >= 0.5) &&
+    isStringArray(value.evidence_doc_ids) &&
+    (value.llm_run_id === null || isNonEmptyString(value.llm_run_id)) &&
+    isTimestamp(value.discovered_at)
+  );
+}
+
+export function isSourceCandidateListResponse(value: unknown): value is SourceCandidateListResponse {
+  return (
+    isRecord(value) &&
+    isNonNegativeInteger(value.total) &&
+    Array.isArray(value.items) &&
+    value.items.every(isSourceCandidateRecord)
+  );
+}
+
+export function isCandidateApproveResponse(value: unknown): value is CandidateApproveResponse {
+  return (
+    isRecord(value) &&
+    isSourceCandidateRecord(value.candidate) &&
+    isSourceRecord(value.source)
+  );
+}
+
+export function isScoutDiscoverResponse(value: unknown): value is ScoutDiscoverResponse {
+  if (!isRecord(value)) return false;
+  return (
+    (value.task_id === null || isNonEmptyString(value.task_id)) &&
+    (value.status === "queued" || value.status === "unavailable") &&
+    isNonEmptyString(value.tenant_id) &&
+    (value.detail === null || typeof value.detail === "string")
+  );
+}
+
+export function isScoutRunRecord(value: unknown): value is ScoutRunRecord {
+  return (
+    isRecord(value) &&
+    isNonEmptyString(value.id) &&
+    isLLMTaskType(value.task_type) &&
+    isLLMProvider(value.provider) &&
+    isNonEmptyString(value.model) &&
+    isEffort(value.effort) &&
+    isNonNegativeInteger(value.prompt_tokens) &&
+    isNonNegativeInteger(value.completion_tokens) &&
+    isNonNegativeNumber(value.estimated_cost_usd) &&
+    isNonNegativeNumber(value.latency_ms) &&
+    isNonNegativeInteger(value.attempts) &&
+    isNonNegativeInteger(value.fallback_depth) &&
+    typeof value.status === "string" &&
+    isNullableString(value.error_detail) &&
+    isTimestamp(value.created_at)
+  );
+}
+
+export function isScoutRunListResponse(value: unknown): value is ScoutRunListResponse {
+  return (
+    isRecord(value) &&
+    isNonNegativeInteger(value.total) &&
+    Array.isArray(value.items) &&
+    value.items.every(isScoutRunRecord)
   );
 }

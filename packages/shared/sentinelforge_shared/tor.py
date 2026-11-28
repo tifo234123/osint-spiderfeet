@@ -16,7 +16,7 @@ import re
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from types import TracebackType
 from typing import Any, Final, Self
@@ -627,6 +627,34 @@ _CIRCUIT_FAILURES: Final = (
 )
 
 
+# Dropped from a capped response: its body is already decoded and truncated.
+_BODY_FRAMING_HEADERS: Final = frozenset(
+    {"content-encoding", "content-length", "transfer-encoding"}
+)
+
+
+async def _stream_capped(
+    client: httpx.AsyncClient, url: str | httpx.URL, max_bytes: int, kwargs: dict[str, Any]
+) -> httpx.Response:
+    body = bytearray()
+    async with client.stream("GET", url, **kwargs) as response:
+        async for chunk in response.aiter_bytes():
+            body.extend(chunk)
+            if len(body) >= max_bytes:
+                break
+        headers = [
+            (name, value)
+            for name, value in response.headers.multi_items()
+            if name.lower() not in _BODY_FRAMING_HEADERS
+        ]
+        return httpx.Response(
+            response.status_code,
+            headers=headers,
+            content=bytes(body[:max_bytes]),
+            request=response.request,
+        )
+
+
 def socks_proxy_url(settings: SharedSettings, credentials: SocksCredentials) -> str:
     """``socks5h://`` makes Tor resolve the host, so no DNS query leaves the worker."""
     user = quote(credentials.username, safe="")
@@ -688,11 +716,36 @@ class TorHttpClient:
         return self._client
 
     async def request(self, method: str, url: str | httpx.URL, **kwargs: Any) -> httpx.Response:
+        async def send(client: httpx.AsyncClient) -> httpx.Response:
+            return await client.request(method, url, **kwargs)
+
+        return await self._dispatch(url, send)
+
+    async def get_capped(
+        self, url: str | httpx.URL, *, max_bytes: int, **kwargs: Any
+    ) -> httpx.Response:
+        """GET that stops reading the body at ``max_bytes``; the rest is never downloaded.
+
+        Same circuit, backoff and fallback rules as ``request``. The returned response holds
+        the decoded, truncated body, framed by its own content-length."""
+        if max_bytes < 1:
+            raise ValueError("max_bytes must be >= 1")
+
+        async def send(client: httpx.AsyncClient) -> httpx.Response:
+            return await _stream_capped(client, url, max_bytes, kwargs)
+
+        return await self._dispatch(url, send)
+
+    async def _dispatch(
+        self,
+        url: str | httpx.URL,
+        send: Callable[[httpx.AsyncClient], Awaitable[httpx.Response]],
+    ) -> httpx.Response:
         source = self._source_id
         if self._manager.is_disabled(source):
             raise SourceDisabledError(source)
         if self._policy.permits(url, backoff_cap_reached=self._manager.backoff_cap_reached(source)):
-            return await self.request_clearnet(method, url, **kwargs)
+            return await send(self._clearnet_client(url))
         wait = self._manager.backoff_seconds(source)
         if wait > 0:
             raise CircuitInCooldownError(f"source {source}", wait)
@@ -701,7 +754,7 @@ class TorHttpClient:
         for attempt in range(self._max_attempts):
             client = await self._tor_client()
             try:
-                response = await client.request(method, url, **kwargs)
+                response = await send(client)
             except _CIRCUIT_FAILURES as exc:
                 last = exc
                 self._manager.record_failure(source)
@@ -725,18 +778,21 @@ class TorHttpClient:
             self._policy.check(url, backoff_cap_reached=True)
         except ClearnetFallbackForbiddenError as forbidden:
             raise forbidden from last
-        return await self.request_clearnet(method, url, **kwargs)
+        return await send(self._clearnet_client(url))
 
-    async def request_clearnet(
-        self, method: str, url: str | httpx.URL, **kwargs: Any
-    ) -> httpx.Response:
-        """Direct request, allowed only by the fallback policy; never for a ``.onion`` host."""
+    def _clearnet_client(self, url: str | httpx.URL) -> httpx.AsyncClient:
         self._policy.check(
             url, backoff_cap_reached=self._manager.backoff_cap_reached(self._source_id)
         )
         if self._clearnet is None:
             self._clearnet = self._factory(None)
-        return await self._clearnet.request(method, url, **kwargs)
+        return self._clearnet
+
+    async def request_clearnet(
+        self, method: str, url: str | httpx.URL, **kwargs: Any
+    ) -> httpx.Response:
+        """Direct request, allowed only by the fallback policy; never for a ``.onion`` host."""
+        return await self._clearnet_client(url).request(method, url, **kwargs)
 
     async def get(self, url: str | httpx.URL, **kwargs: Any) -> httpx.Response:
         return await self.request("GET", url, **kwargs)

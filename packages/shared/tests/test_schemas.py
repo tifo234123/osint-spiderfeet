@@ -910,3 +910,36 @@ def test_corpus_import_models_round_trip() -> None:
             breach_accounts_upserted=0,
             findings_created=0,
         )
+
+
+# ---------------------------------------------------------------- source discovery
+
+
+def test_scout_settings_defaults_env_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
+    defaults = SharedSettings(_env_file=None)
+    assert defaults.scout_max_candidates_per_run == 50
+    assert defaults.scout_max_query_results == 50
+    assert defaults.scout_link_graph_max_depth == 2
+    assert defaults.scout_link_graph_max_pages_per_seed == 20
+    assert defaults.scout_freshness_half_life_days == 14
+
+    monkeypatch.setenv("SCOUT_MAX_CANDIDATES_PER_RUN", "200")
+    monkeypatch.setenv("SCOUT_LINK_GRAPH_MAX_DEPTH", "1")
+    monkeypatch.setenv("SCOUT_FRESHNESS_HALF_LIFE_DAYS", "7")
+    configured = SharedSettings(_env_file=None)
+    assert configured.scout_max_candidates_per_run == 200
+    assert configured.scout_link_graph_max_depth == 1
+    assert configured.scout_freshness_half_life_days == 7
+
+    for field, value in [
+        ("scout_max_candidates_per_run", 0),
+        ("scout_max_candidates_per_run", 201),
+        ("scout_max_query_results", 201),
+        ("scout_link_graph_max_depth", 0),
+        ("scout_link_graph_max_depth", 3),
+        ("scout_link_graph_max_pages_per_seed", 101),
+        ("scout_freshness_half_life_days", 0),
+        ("scout_freshness_half_life_days", 366),
+    ]:
+        with pytest.raises(ValidationError):
+            SharedSettings(_env_file=None, **{field: value})

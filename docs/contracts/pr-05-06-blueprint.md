@@ -1683,7 +1683,7 @@ crawl_checkpoint_every: int = Field(default=10, ge=1, le=1000)
 # Scout
 scout_max_candidates_per_run: int = Field(default=50, ge=1, le=200)
 scout_max_query_results: int = Field(default=50, ge=1, le=200)
-scout_link_graph_max_depth: int = Field(default=2, ge=1, le=3)
+scout_link_graph_max_depth: int = Field(default=2, ge=1, le=2)
 scout_link_graph_max_pages_per_seed: int = Field(default=20, ge=1, le=100)
 scout_freshness_half_life_days: int = Field(default=14, ge=1, le=365)
 

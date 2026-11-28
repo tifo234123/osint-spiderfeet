@@ -13,8 +13,17 @@ import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Separator } from "@/components/ui/separator";
 import { Toast, ToastClose, ToastDescription, ToastProvider, ToastTitle, ToastViewport } from "@/components/ui/toast";
-import { Loader2, X, Play, RefreshCw, CheckCircle, Wifi, Shield, Zap } from "lucide-react";
-import type { SourceRecord, CrawlJobRecord, SourceType, NetworkTier, CrawlJobStatus } from "@sentinelforge/shared-ts";
+import { Loader2, X, Play, RefreshCw, CheckCircle, Wifi, Shield, Zap, Search, Clock, Brain, AlertTriangle } from "lucide-react";
+import type {
+  SourceRecord,
+  CrawlJobRecord,
+  SourceType,
+  NetworkTier,
+  CrawlJobStatus,
+  SourceCandidateRecord,
+  CandidateStatus,
+  ScoutRunRecord,
+} from "@sentinelforge/shared-ts";
 
 const POLL_INTERVAL_MS = 3000;
 
@@ -70,6 +79,72 @@ function getIsolationBadge(required: boolean) {
       <Shield className="h-3 w-3" />
       {required ? "Isolated" : "Shared"}
     </Badge>
+  );
+}
+
+function getCandidateStatusBadge(status: CandidateStatus) {
+  const variants: Record<CandidateStatus, "default" | "secondary" | "destructive" | "outline" | "success"> = {
+    discovered: "secondary",
+    pending_review: "default",
+    approved: "success",
+    rejected: "destructive",
+    quarantined: "outline",
+  };
+  return (
+    <Badge variant={variants[status]} className="capitalize">
+      {status.replace("_", " ")}
+    </Badge>
+  );
+}
+
+function getScoreBadge(score: number) {
+  const isAboveThreshold = score >= 0.5;
+  return (
+    <Badge variant={isAboveThreshold ? "success" : "secondary"}>
+      {(score * 100).toFixed(0)}%
+      {!isAboveThreshold && <span className="ml-1 text-xs text-amber-400">Below 0.5 threshold — blocked from approval</span>}
+    </Badge>
+  );
+}
+
+function getSignalBreakdown(hit: number, fresh: number, centrality: number) {
+  return (
+    <div className="flex items-center gap-2 text-xs">
+      <span className="flex items-center gap-1 text-emerald-400" title={`Watch Term Hit Rate: ${(hit * 100).toFixed(0)}%`}>
+        <CheckCircle className="h-3 w-3" />
+        {(hit * 100).toFixed(0)}%
+      </span>
+      <span className="flex items-center gap-1 text-blue-400" title={`Freshness: ${(fresh * 100).toFixed(0)}%`}>
+        <Clock className="h-3 w-3" />
+        {(fresh * 100).toFixed(0)}%
+      </span>
+      <span className="flex items-center gap-1 text-purple-400" title={`Link Centrality: ${(centrality * 100).toFixed(0)}%`}>
+        <Brain className="h-3 w-3" />
+        {(centrality * 100).toFixed(0)}%
+      </span>
+    </div>
+  );
+}
+
+function getDiscoveredViaBadge(via: string, query: string | null) {
+  const icons: Record<string, React.ReactNode> = {
+    query: <Search className="h-3 w-3" />,
+    link_graph: <Brain className="h-3 w-3" />,
+    seed: <AlertTriangle className="h-3 w-3" />,
+  };
+  const labels: Record<string, string> = {
+    query: "Query",
+    link_graph: "Link Graph",
+    seed: "Seed",
+  };
+  return (
+    <div className="flex items-center gap-1">
+      <Badge variant="outline" className="gap-1">
+        {icons[via] || <Search className="h-3 w-3" />}
+        {labels[via] || via}
+      </Badge>
+      {query && <span className="text-xs text-slate-400 font-mono max-w-xs truncate">"{query}"</span>}
+    </div>
   );
 }
 
@@ -323,6 +398,260 @@ function SourcesTable({ sources, onStartCrawl, isStartingCrawl }: {
   );
 }
 
+function ScoutCandidatesTable({
+  candidates,
+  onApprove,
+  onReject,
+  onQuarantine,
+  isApproveOpen,
+  approveCandidate,
+  isSubmittingAction,
+}: {
+  candidates: SourceCandidateRecord[];
+  onApprove: (candidate: SourceCandidateRecord | { candidate: SourceCandidateRecord; name: string; politeness_delay_seconds: number; max_circuits_per_source: number; enabled: boolean }) => void;
+  onReject: (candidateId: string, reason?: string) => void;
+  onQuarantine: (candidateId: string, reason?: string) => void;
+  isApproveOpen: string | null;
+  approveCandidate: SourceCandidateRecord | null;
+  isSubmittingAction: string | null;
+}) {
+  return (
+    <div className="overflow-x-auto" data-testid="scout-candidates-table">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>URL / Handle</TableHead>
+            <TableHead>Type</TableHead>
+            <TableHead>Network Tier</TableHead>
+            <TableHead>Score</TableHead>
+            <TableHead>Signals</TableHead>
+            <TableHead>Discovered Via</TableHead>
+            <TableHead>Reasoning</TableHead>
+            <TableHead>Status</TableHead>
+            <TableHead className="text-right">Actions</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {candidates.map(candidate => {
+            const isApproved = candidate.status === "approved";
+            const isQuarantined = candidate.status === "quarantined";
+            const isBelowThreshold = candidate.composite_score < 0.5;
+            const approveDisabled = isBelowThreshold || isApproved || isQuarantined;
+            const showApproveForm = isApproveOpen === candidate.id && approveCandidate === candidate;
+            
+            return (
+              <TableRow key={candidate.id} data-testid={`candidate-row-${candidate.id}`}>
+                <TableCell className="font-mono text-sm max-w-md truncate">{candidate.canonical_url_or_handle}</TableCell>
+                <TableCell>
+                  <Badge variant="outline">{candidate.source_type}</Badge>
+                </TableCell>
+                <TableCell>{getNetworkTierBadge(candidate.network_tier)}</TableCell>
+                <TableCell>{getScoreBadge(candidate.composite_score)}</TableCell>
+                <TableCell>
+                  {getSignalBreakdown(candidate.watch_term_hit_rate, candidate.freshness_score, candidate.link_centrality_score)}
+                </TableCell>
+                <TableCell>{getDiscoveredViaBadge(candidate.discovered_via, candidate.discovery_query)}</TableCell>
+                <TableCell className="max-w-md truncate text-slate-300">{candidate.reasoning}</TableCell>
+                <TableCell>{getCandidateStatusBadge(candidate.status)}</TableCell>
+                <TableCell className="text-right">
+                  {showApproveForm && (
+                    <CandidateApproveForm
+                      candidate={candidate}
+                      onSubmit={onApprove}
+                      onCancel={() => onApprove({ candidate: { id: "", source_type: "paste_site", network_tier: "clearnet", canonical_url_or_handle: "", discovered_via: "query", discovery_query: null, reasoning: "", watch_term_hit_rate: 0, freshness_score: 0, link_centrality_score: 0, composite_score: 0, admission_threshold: 0.5, auto_scrape_eligible: false, status: "discovered", tor_circuit_isolation_required: false, evidence_doc_ids: [], llm_run_id: null, discovered_at: "" } as SourceCandidateRecord, name: "", politeness_delay_seconds: 0, max_circuits_per_source: 0, enabled: false })}
+                      isSubmitting={isSubmittingAction === candidate.id}
+                    />
+                  )}
+                  {!showApproveForm && (
+                    <div className="flex items-center justify-end gap-2">
+                      <Button
+                        size="sm"
+                        variant={approveDisabled ? "outline" : "default"}
+                        onClick={() => onApprove(candidate)}
+                        disabled={approveDisabled || isSubmittingAction !== null}
+                        data-testid={`approve-candidate-${candidate.id}`}
+                      >
+                        {isSubmittingAction === candidate.id ? (
+                          <Loader2 className="h-4 w-4 animate-spin" />
+                        ) : (
+                          <>
+                            <CheckCircle className="h-4 w-4 mr-1" />
+                            Approve
+                          </>
+                        )}
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => onReject(candidate.id)}
+                        disabled={isApproved || isSubmittingAction !== null}
+                        data-testid={`reject-candidate-${candidate.id}`}
+                      >
+                        <X className="h-4 w-4 mr-1" />
+                        Reject
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => onQuarantine(candidate.id)}
+                        disabled={isApproved || isSubmittingAction !== null}
+                        data-testid={`quarantine-candidate-${candidate.id}`}
+                      >
+                        <AlertTriangle className="h-4 w-4 mr-1" />
+                        Quarantine
+                      </Button>
+                    </div>
+                  )}
+                </TableCell>
+              </TableRow>
+            );
+          })}
+        </TableBody>
+        <TableFooter>
+          <TableRow>
+            <TableCell colSpan={9} className="text-slate-400">
+              {candidates.length === 0 ? "No candidates found. Run AI Scout Discovery to find new sources." : `${candidates.length} candidate(s)`}
+            </TableCell>
+          </TableRow>
+        </TableFooter>
+      </Table>
+    </div>
+  );
+}
+
+function CandidateApproveForm({
+  candidate,
+  onSubmit,
+  onCancel,
+  isSubmitting,
+}: {
+  candidate: SourceCandidateRecord;
+  onSubmit: (data: { candidate: SourceCandidateRecord; name: string; politeness_delay_seconds: number; max_circuits_per_source: number; enabled: boolean }) => void;
+  onCancel: () => void;
+  isSubmitting: boolean;
+}) {
+  const [formData, setFormData] = useState({
+    name: candidate.canonical_url_or_handle,
+    politeness_delay_seconds: 30,
+    max_circuits_per_source: candidate.network_tier === "tor_onion" ? 3 : 1,
+    enabled: true,
+  });
+
+  const handleChange = (field: string, value: string | number | boolean) => {
+    setFormData(prev => ({ ...prev, [field]: value }));
+  };
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    onSubmit({ candidate, ...formData });
+  };
+
+  return (
+    <form onSubmit={handleSubmit} className="flex items-center gap-2 p-2 bg-slate-800/50 rounded border">
+      <div className="flex items-center gap-2">
+        <Label htmlFor="approve-name" className="text-xs">Name</Label>
+        <Input
+          id="approve-name"
+          value={formData.name}
+          onChange={(e) => handleChange("name", e.target.value)}
+          className="w-48 text-xs"
+          data-testid="approve-name-input"
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <Label htmlFor="approve-politeness" className="text-xs">Politeness (s)</Label>
+        <Input
+          id="approve-politeness"
+          type="number"
+          min="1"
+          max="86400"
+          value={formData.politeness_delay_seconds}
+          onChange={(e) => handleChange("politeness_delay_seconds", parseInt(e.target.value) || 1)}
+          className="w-24 text-xs"
+          data-testid="approve-politeness-input"
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <Label htmlFor="approve-circuits" className="text-xs">Max Circuits</Label>
+        <Input
+          id="approve-circuits"
+          type="number"
+          min={candidate.network_tier === "tor_onion" ? 1 : 0}
+          max={candidate.network_tier === "telegram_mtproto" || candidate.network_tier === "local" ? 0 : 8}
+          value={formData.max_circuits_per_source}
+          onChange={(e) => handleChange("max_circuits_per_source", parseInt(e.target.value) || 1)}
+          className="w-20 text-xs"
+          data-testid="approve-circuits-input"
+        />
+      </div>
+      <div className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          id="approve-enabled"
+          checked={formData.enabled}
+          onChange={(e) => handleChange("enabled", e.target.checked)}
+          data-testid="approve-enabled-checkbox"
+        />
+        <Label htmlFor="approve-enabled" className="text-xs cursor-pointer">Enabled</Label>
+      </div>
+      <Button type="submit" size="sm" disabled={isSubmitting} data-testid="approve-form-submit">
+        {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : "Confirm"}
+      </Button>
+      <Button type="button" size="sm" variant="ghost" onClick={onCancel} data-testid="approve-form-cancel">
+        <X className="h-4 w-4" />
+      </Button>
+    </form>
+  );
+}
+
+function ScoutRunsTable({ runs }: { runs: ScoutRunRecord[] }) {
+  return (
+    <div className="overflow-x-auto" data-testid="scout-runs-table">
+      <Table>
+        <TableHeader>
+          <TableRow>
+            <TableHead>Timestamp</TableHead>
+            <TableHead>Provider / Model</TableHead>
+            <TableHead>Effort</TableHead>
+            <TableHead>Tokens (P/C)</TableHead>
+            <TableHead>Cost (USD)</TableHead>
+            <TableHead>Latency (ms)</TableHead>
+            <TableHead>Attempts</TableHead>
+            <TableHead>Status</TableHead>
+          </TableRow>
+        </TableHeader>
+        <TableBody>
+          {runs.map(run => (
+            <TableRow key={run.id} data-testid={`scout-run-row-${run.id}`}>
+              <TableCell className="font-mono text-xs">{new Date(run.created_at).toLocaleString()}</TableCell>
+              <TableCell className="font-mono text-sm">{run.provider} / {run.model}</TableCell>
+              <TableCell>
+                <Badge variant="outline" className="capitalize">{run.effort}</Badge>
+              </TableCell>
+              <TableCell className="font-mono text-xs">{run.prompt_tokens} / {run.completion_tokens}</TableCell>
+              <TableCell className="font-mono text-xs">${run.estimated_cost_usd.toFixed(6)}</TableCell>
+              <TableCell className="font-mono text-xs">{run.latency_ms.toFixed(0)}</TableCell>
+              <TableCell className="font-mono text-xs">{run.attempts} (fallback: {run.fallback_depth})</TableCell>
+              <TableCell>
+                <Badge variant={run.status === "succeeded" ? "success" : run.status === "failed" ? "destructive" : "default"}>
+                  {run.status}
+                </Badge>
+              </TableCell>
+            </TableRow>
+          ))}
+        </TableBody>
+        <TableFooter>
+          <TableRow>
+            <TableCell colSpan={8} className="text-slate-400">
+              {runs.length === 0 ? "No discovery runs yet. Run AI Scout Discovery to see audit trail." : `${runs.length} run(s) logged`}
+            </TableCell>
+          </TableRow>
+        </TableFooter>
+      </Table>
+    </div>
+  );
+}
+
 function CrawlJobsTable({ jobs, onCancel, isCancelling }: {
   jobs: CrawlJobRecord[];
   onCancel: (jobId: string) => void;
@@ -445,11 +774,21 @@ function CrawlJobsTable({ jobs, onCancel, isCancelling }: {
 export function SourcesWorkspace() {
   const [sources, setSources] = useState<SourceRecord[]>([]);
   const [jobs, setJobs] = useState<CrawlJobRecord[]>([]);
+  const [candidates, setCandidates] = useState<SourceCandidateRecord[]>([]);
+  const [runs, setRuns] = useState<ScoutRunRecord[]>([]);
   const [isLoadingSources, setIsLoadingSources] = useState(true);
   const [isLoadingJobs, setIsLoadingJobs] = useState(true);
+  const [isLoadingCandidates, setIsLoadingCandidates] = useState(true);
+  const [isLoadingRuns, setIsLoadingRuns] = useState(true);
   const [isSubmittingSource, setIsSubmittingSource] = useState(false);
   const [isStartingCrawl, setIsStartingCrawl] = useState<string | null>(null);
   const [isCancelling, setIsCancelling] = useState<string | null>(null);
+  const [isSubmittingAction, setIsSubmittingAction] = useState<string | null>(null);
+  const [isApproveOpen, setIsApproveOpen] = useState<string | null>(null);
+  const [approveCandidate, setApproveCandidate] = useState<SourceCandidateRecord | null>(null);
+  const [discoverIncludeSeeds, setDiscoverIncludeSeeds] = useState(false);
+  const [candidateStatusFilter, setCandidateStatusFilter] = useState<string>("all");
+  const [candidateMinScore, setCandidateMinScore] = useState<number>(0);
   const [toasts, setToasts] = useState<ToastData[]>([]);
   const pollRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -491,10 +830,47 @@ export function SourcesWorkspace() {
     }
   }, [showToast]);
 
+  const fetchCandidatesData = useCallback(async () => {
+    try {
+      const params = new URLSearchParams();
+      if (candidateStatusFilter !== "all") params.set("status", candidateStatusFilter);
+      if (candidateMinScore > 0) params.set("min_score", candidateMinScore.toString());
+      const response = await fetch(`/api/scout/candidates?${params.toString()}`, { cache: "no-store" });
+      const envelope = await response.json();
+      if (envelope.ok && envelope.data) {
+        setCandidates(envelope.data.items);
+      } else {
+        showToast("Failed to load scout candidates", envelope.error?.message ?? "Unknown error", "destructive");
+      }
+    } catch (error) {
+      showToast("Failed to load scout candidates", error instanceof Error ? error.message : "Network error", "destructive");
+    } finally {
+      setIsLoadingCandidates(false);
+    }
+  }, [showToast, candidateStatusFilter, candidateMinScore]);
+
+  const fetchRunsData = useCallback(async () => {
+    try {
+      const response = await fetch("/api/scout/runs", { cache: "no-store" });
+      const envelope = await response.json();
+      if (envelope.ok && envelope.data) {
+        setRuns(envelope.data.items);
+      } else {
+        showToast("Failed to load scout runs", envelope.error?.message ?? "Unknown error", "destructive");
+      }
+    } catch (error) {
+      showToast("Failed to load scout runs", error instanceof Error ? error.message : "Network error", "destructive");
+    } finally {
+      setIsLoadingRuns(false);
+    }
+  }, [showToast]);
+
   const refreshAll = useCallback(() => {
     fetchSourcesData();
     fetchJobsData();
-  }, [fetchSourcesData, fetchJobsData]);
+    fetchCandidatesData();
+    fetchRunsData();
+  }, [fetchSourcesData, fetchJobsData, fetchCandidatesData, fetchRunsData]);
 
   useEffect(() => {
     refreshAll();
@@ -568,6 +944,122 @@ export function SourcesWorkspace() {
     }
   };
 
+  const handleDiscover = async () => {
+    setIsSubmittingAction("discover");
+    try {
+      const response = await fetch("/api/scout/discover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ include_seeds: discoverIncludeSeeds }),
+      });
+      const envelope = await response.json();
+      if (envelope.ok && envelope.data) {
+        if (envelope.data.status === "queued") {
+          showToast("Discovery queued", `Task ${envelope.data.task_id?.slice(0, 8) ?? "unknown"}… started.`);
+        } else {
+          showToast("Discovery unavailable", envelope.data.detail ?? "Scout service is not available", "destructive");
+        }
+        fetchCandidatesData();
+        fetchRunsData();
+      } else {
+        showToast("Failed to start discovery", envelope.error?.message ?? "Unknown error", "destructive");
+      }
+    } catch (error) {
+      showToast("Failed to start discovery", error instanceof Error ? error.message : "Network error", "destructive");
+    } finally {
+      setIsSubmittingAction(null);
+    }
+  };
+
+  const handleApproveCandidate = async (candidate: SourceCandidateRecord | { candidate: SourceCandidateRecord; name: string; politeness_delay_seconds: number; max_circuits_per_source: number; enabled: boolean }) => {
+    // Check if it's the form data object (has a nested candidate property)
+    if ("candidate" in candidate) {
+      const formData = candidate;
+      const cand = formData.candidate;
+      // Check for cancel signal (empty id)
+      if (!cand.id) {
+        setIsApproveOpen(null);
+        setApproveCandidate(null);
+        return;
+      }
+      setIsSubmittingAction(cand.id);
+      try {
+        const response = await fetch(`/api/scout/candidates/${encodeURIComponent(cand.id)}/approve`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: formData.name, politeness_delay_seconds: formData.politeness_delay_seconds, max_circuits_per_source: formData.max_circuits_per_source, enabled: formData.enabled }),
+        });
+        const envelope = await response.json();
+        if (envelope.ok) {
+          showToast("Candidate approved", `"${formData.name}" has been registered as a source.`);
+          fetchSourcesData();
+          fetchCandidatesData();
+        } else {
+          showToast("Failed to approve candidate", envelope.error?.message ?? "Unknown error", "destructive");
+        }
+      } catch (error) {
+        showToast("Failed to approve candidate", error instanceof Error ? error.message : "Network error", "destructive");
+      } finally {
+        setIsSubmittingAction(null);
+        setIsApproveOpen(null);
+        setApproveCandidate(null);
+      }
+    } else {
+      // It's a SourceCandidateRecord, open the approval form
+      if (!candidate) {
+        setIsApproveOpen(null);
+        setApproveCandidate(null);
+        return;
+      }
+      setIsApproveOpen(candidate.id);
+      setApproveCandidate(candidate);
+    }
+  };
+
+  const handleRejectCandidate = async (candidateId: string, reason?: string) => {
+    setIsSubmittingAction(candidateId);
+    try {
+      const response = await fetch(`/api/scout/candidates/${encodeURIComponent(candidateId)}/reject`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason }),
+      });
+      const envelope = await response.json();
+      if (envelope.ok) {
+        showToast("Candidate rejected", "Candidate has been rejected.");
+        fetchCandidatesData();
+      } else {
+        showToast("Failed to reject candidate", envelope.error?.message ?? "Unknown error", "destructive");
+      }
+    } catch (error) {
+      showToast("Failed to reject candidate", error instanceof Error ? error.message : "Network error", "destructive");
+    } finally {
+      setIsSubmittingAction(null);
+    }
+  };
+
+  const handleQuarantineCandidate = async (candidateId: string, reason?: string) => {
+    setIsSubmittingAction(candidateId);
+    try {
+      const response = await fetch(`/api/scout/candidates/${encodeURIComponent(candidateId)}/quarantine`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason }),
+      });
+      const envelope = await response.json();
+      if (envelope.ok) {
+        showToast("Candidate quarantined", "Candidate has been quarantined.");
+        fetchCandidatesData();
+      } else {
+        showToast("Failed to quarantine candidate", envelope.error?.message ?? "Unknown error", "destructive");
+      }
+    } catch (error) {
+      showToast("Failed to quarantine candidate", error instanceof Error ? error.message : "Network error", "destructive");
+    } finally {
+      setIsSubmittingAction(null);
+    }
+  };
+
   return (
     <div className="space-y-6" data-testid="sources-workspace">
       <ToastProvider>
@@ -593,6 +1085,12 @@ export function SourcesWorkspace() {
           </TabsTrigger>
           <TabsTrigger value="jobs" data-testid="tab-jobs">
             Crawl Jobs Queue
+          </TabsTrigger>
+          <TabsTrigger value="scout" data-testid="tab-scout">
+            AI Scout Queue
+          </TabsTrigger>
+          <TabsTrigger value="scout-runs" data-testid="tab-scout-runs">
+            Discovery Runs
           </TabsTrigger>
         </TabsList>
 
@@ -666,6 +1164,108 @@ export function SourcesWorkspace() {
                   onCancel={handleCancelJob}
                   isCancelling={isCancelling}
                 />
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="scout" data-testid="tab-content-scout">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle>AI Scout Candidate Queue</CardTitle>
+              <div className="flex items-center gap-2">
+                <Button variant="outline" size="sm" onClick={refreshAll} disabled={isLoadingCandidates} data-testid="refresh-candidates">
+                  <RefreshCw className={`h-4 w-4 ${isLoadingCandidates ? "animate-spin" : ""}`} />
+                </Button>
+                <Button onClick={handleDiscover} disabled={isSubmittingAction === "discover"} data-testid="run-discovery-btn">
+                  {isSubmittingAction === "discover" ? (
+                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                  ) : (
+                    <>
+                      <Brain className="h-4 w-4 mr-1" />
+                      Run AI Scout Discovery
+                    </>
+                  )}
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent>
+              <div className="flex flex-wrap items-center gap-4 mb-4">
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="status-filter" className="text-sm">Status</Label>
+                  <Select value={candidateStatusFilter} onValueChange={setCandidateStatusFilter} data-testid="status-filter-select">
+                    <SelectTrigger id="status-filter" className="w-40">
+                      <SelectValue placeholder="All" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="all">All</SelectItem>
+                      <SelectItem value="discovered">Discovered</SelectItem>
+                      <SelectItem value="pending_review">Pending Review</SelectItem>
+                      <SelectItem value="approved">Approved</SelectItem>
+                      <SelectItem value="rejected">Rejected</SelectItem>
+                      <SelectItem value="quarantined">Quarantined</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Label htmlFor="min-score-filter" className="text-sm">Min Score</Label>
+                  <Input
+                    id="min-score-filter"
+                    type="number"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                    value={candidateMinScore}
+                    onChange={(e) => setCandidateMinScore(parseFloat(e.target.value) || 0)}
+                    className="w-24"
+                    data-testid="min-score-input"
+                  />
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    id="include-seeds"
+                    checked={discoverIncludeSeeds}
+                    onChange={(e) => setDiscoverIncludeSeeds(e.target.checked)}
+                    data-testid="include-seeds-checkbox"
+                  />
+                  <Label htmlFor="include-seeds" className="text-sm cursor-pointer">Include Seeds</Label>
+                </div>
+              </div>
+              {isLoadingCandidates ? (
+                <div className="flex h-48 items-center justify-center" data-testid="candidates-loading">
+                  <Loader2 className="h-8 w-8 animate-spin text-slate-400" />
+                </div>
+              ) : (
+                <ScoutCandidatesTable
+                  candidates={candidates}
+                  onApprove={handleApproveCandidate}
+                  onReject={handleRejectCandidate}
+                  onQuarantine={handleQuarantineCandidate}
+                  isApproveOpen={isApproveOpen}
+                  approveCandidate={approveCandidate}
+                  isSubmittingAction={isSubmittingAction}
+                />
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="scout-runs" data-testid="tab-content-scout-runs">
+          <Card>
+            <CardHeader className="flex flex-row items-center justify-between">
+              <CardTitle>Discovery Runs (LLM Audit Trail)</CardTitle>
+              <Button variant="outline" size="sm" onClick={refreshAll} disabled={isLoadingRuns} data-testid="refresh-runs">
+                <RefreshCw className={`h-4 w-4 ${isLoadingRuns ? "animate-spin" : ""}`} />
+              </Button>
+            </CardHeader>
+            <CardContent>
+              {isLoadingRuns ? (
+                <div className="flex h-48 items-center justify-center" data-testid="runs-loading">
+                  <Loader2 className="h-8 w-8 animate-spin text-slate-400" />
+                </div>
+              ) : (
+                <ScoutRunsTable runs={runs} />
               )}
             </CardContent>
           </Card>

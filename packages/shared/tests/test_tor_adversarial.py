@@ -675,3 +675,69 @@ def test_control_client_repr_hides_the_password() -> None:
     socks_url = socks_proxy_url(tor_settings(tor_host="tor"), creds)
     assert PASSWORD not in socks_url
     assert "sf%3Aa%3A0" in socks_url
+
+
+# ================================================================
+# 6. Streaming body bomb against get_capped
+# ================================================================
+
+
+class CountingBomb(httpx.AsyncByteStream):
+    def __init__(self, chunk: bytes, count: int) -> None:
+        self._chunk = chunk
+        self._count = count
+        self.bytes_yielded = 0
+        self.closed = False
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for _ in range(self._count):
+            self.bytes_yielded += len(self._chunk)
+            yield self._chunk
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_get_capped_stops_reading_an_oversized_stream_at_max_bytes() -> None:
+    chunk = b"x" * 65_536
+    bomb = CountingBomb(chunk, 1_000)  # ~64 MiB on offer
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html", "content-length": str(65_536 * 1_000)},
+            stream=bomb,
+        )
+
+    factory, built = mock_factory(handler)
+    async with TorHttpClient(tor_settings(), manager(), "src", client_factory=factory) as client:
+        response = await client.get_capped(ONION, max_bytes=524_288, follow_redirects=False)
+
+    assert response.status_code == 200
+    assert response.content == b"x" * 524_288
+    assert response.headers["content-length"] == "524288"
+    assert response.headers["content-type"] == "text/html"
+    assert bomb.bytes_yielded <= 524_288 + 65_536
+    assert bomb.closed
+    assert len(seen) == 1
+    assert built
+    assert None not in built
+
+
+async def test_get_capped_shares_the_circuit_failure_and_cooldown_rules() -> None:
+    clock = FakeClock()
+    circuits = manager(clock)
+    factory, built = mock_factory(tor_down, clearnet_direct)
+    async with TorHttpClient(
+        tor_settings(), circuits, "src", max_attempts=2, client_factory=factory
+    ) as client:
+        with pytest.raises(TorError, match="failed over Tor"):
+            await client.get_capped(ONION, max_bytes=1_024)
+        assert circuits.failures("src") == 2
+        with pytest.raises(CircuitInCooldownError):
+            await client.get_capped(ONION, max_bytes=1_024)
+        with pytest.raises(ValueError, match="max_bytes"):
+            await client.get_capped(ONION, max_bytes=0)
+    assert None not in built

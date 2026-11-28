@@ -2,6 +2,7 @@ import {
   ALERT_RULE_TYPES,
   CRAWL_JOB_STATUSES,
   DEFAULT_MINIO_BUCKETS,
+  DISCOVERED_VIA,
   ENTITY_TYPES,
   FINDING_STATUSES,
   FINDING_TYPES,
@@ -26,6 +27,7 @@ import {
   isCrawlJobRecord,
   isCrawlJobStatus,
   isDependencyCheck,
+  isDiscoveredVia,
   isEntityType,
   isEvidenceSpan,
   isFindingStatus,
@@ -42,7 +44,12 @@ import {
   isPwnedPasswordResponse,
   isRiskLabel,
   isSchemaStatusResponse,
+  isScoutDiscoverResponse,
+  isScoutRunListResponse,
+  isScoutRunRecord,
   isSeverity,
+  isSourceCandidateListResponse,
+  isSourceCandidateRecord,
   isSourceListResponse,
   isSourceRecord,
   isSourceType,
@@ -53,14 +60,21 @@ import {
   isUserRole,
   isWatchType,
   isWatchlistItem,
+  isCandidateApproveResponse,
   type BreachHit,
   type BreachListResponse,
   type BreachLookupResponse,
+  type CandidateApproveResponse,
   type CrawlJobRecord,
   type CrawlJobListResponse,
   type ProviderLookupStatus,
   type PwnedPasswordResponse,
   type RiskLabel,
+  type ScoutDiscoverResponse,
+  type ScoutRunListResponse,
+  type ScoutRunRecord,
+  type SourceCandidateListResponse,
+  type SourceCandidateRecord,
   type SourceRecord,
   type SourceListResponse,
   type StealerExposure,
@@ -1187,6 +1201,332 @@ describe("shared-ts PR-05 sources & crawl jobs types and guards", () => {
 
     it("rejects invalid items", () => {
       expect(isCrawlJobListResponse({ total: 1, items: [{ id: "job-1" }] })).toBe(false);
+    });
+  });
+});
+
+describe("shared-ts PR-06 AI Scout types and guards", () => {
+  const minimalCandidate: SourceCandidateRecord = {
+    id: "cand-001",
+    source_type: "paste_site",
+    network_tier: "clearnet",
+    canonical_url_or_handle: "https://example.com",
+    discovered_via: "query",
+    discovery_query: "breach forum",
+    reasoning: "Found via search query matching watch terms",
+    watch_term_hit_rate: 0.85,
+    freshness_score: 0.9,
+    link_centrality_score: 0.7,
+    composite_score: 0.82,
+    admission_threshold: 0.5,
+    auto_scrape_eligible: false,
+    status: "discovered",
+    tor_circuit_isolation_required: false,
+    evidence_doc_ids: ["doc-1", "doc-2"],
+    llm_run_id: "run-001",
+    discovered_at: "2026-01-15T10:00:00+00:00",
+  };
+
+  const minimalCandidateListResponse: SourceCandidateListResponse = {
+    total: 1,
+    items: [minimalCandidate],
+  };
+
+  const minimalCandidateApproveResponse: CandidateApproveResponse = {
+    candidate: minimalCandidate,
+    source: {
+      id: "src-001",
+      name: "Test Source",
+      source_type: "paste_site",
+      network_tier: "clearnet",
+      canonical_url_or_handle: "https://example.com",
+      politeness_delay_seconds: 30,
+      max_circuits_per_source: 1,
+      clearnet_fallback_allowed: true,
+      tor_circuit_isolation_required: false,
+      composite_score: 0.82,
+      enabled: true,
+      last_crawled_at: null,
+      created_at: "2026-01-15T10:00:00+00:00",
+    },
+  };
+
+  const minimalScoutDiscoverResponse: ScoutDiscoverResponse = {
+    task_id: "task-001",
+    status: "queued",
+    tenant_id: "tenant-001",
+    detail: null,
+  };
+
+  const minimalScoutRunRecord: ScoutRunRecord = {
+    id: "run-001",
+    task_type: "discovery",
+    provider: "anthropic",
+    model: "test-scout-model",
+    effort: "medium",
+    prompt_tokens: 500,
+    completion_tokens: 200,
+    estimated_cost_usd: 0.003,
+    latency_ms: 1500,
+    attempts: 1,
+    fallback_depth: 0,
+    status: "succeeded",
+    error_detail: null,
+    created_at: "2026-01-15T10:00:00+00:00",
+  };
+
+  const minimalScoutRunListResponse: ScoutRunListResponse = {
+    total: 1,
+    items: [minimalScoutRunRecord],
+  };
+
+  describe("DISCOVERED_VIA enum", () => {
+    it("contains all expected values", () => {
+      expect(DISCOVERED_VIA).toEqual(["query", "link_graph", "seed"]);
+    });
+
+    it("guard accepts valid values", () => {
+      DISCOVERED_VIA.forEach((value) => {
+        expect(isDiscoveredVia(value)).toBe(true);
+      });
+    });
+
+    it("guard rejects invalid values", () => {
+      expect(isDiscoveredVia("unknown")).toBe(false);
+      expect(isDiscoveredVia("")).toBe(false);
+      expect(isDiscoveredVia(null)).toBe(false);
+      expect(isDiscoveredVia(123)).toBe(false);
+    });
+  });
+
+  describe("isSourceCandidateRecord guard", () => {
+    it("accepts a valid candidate", () => {
+      expect(isSourceCandidateRecord(minimalCandidate)).toBe(true);
+    });
+
+    it("accepts all valid discovered_via values", () => {
+      for (const via of DISCOVERED_VIA) {
+        const candidate = { ...minimalCandidate, discovered_via: via };
+        if (via === "query") {
+          candidate.discovery_query = "test query";
+        } else {
+          candidate.discovery_query = null;
+        }
+        expect(isSourceCandidateRecord(candidate)).toBe(true);
+      }
+    });
+
+    it("requires non-null discovery_query when discovered_via is query", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, discovered_via: "query", discovery_query: null })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, discovered_via: "query", discovery_query: "" })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, discovered_via: "query", discovery_query: "valid query" })).toBe(true);
+    });
+
+    it("accepts null discovery_query for link_graph and seed", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, discovered_via: "link_graph", discovery_query: null })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, discovered_via: "seed", discovery_query: null })).toBe(true);
+    });
+
+    it("enforces unit intervals [0,1] for scores", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, watch_term_hit_rate: 0 })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, watch_term_hit_rate: 1 })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, watch_term_hit_rate: 0.5 })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, watch_term_hit_rate: -0.1 })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, watch_term_hit_rate: 1.1 })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, freshness_score: -0.1 })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, freshness_score: 1.1 })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, link_centrality_score: -0.1 })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, link_centrality_score: 1.1 })).toBe(false);
+    });
+
+    it("enforces composite_score in [0,1]", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0 })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 1 })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: -0.1 })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 1.1 })).toBe(false);
+    });
+
+    it("requires admission_threshold === 0.5", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, admission_threshold: 0.5 })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, admission_threshold: 0.6 })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, admission_threshold: 0.4 })).toBe(false);
+    });
+
+    it("rejects auto_scrape_eligible: true when composite_score < 0.5", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0.4, auto_scrape_eligible: true })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0.5, auto_scrape_eligible: true, status: "approved" })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0.7, auto_scrape_eligible: true, status: "approved" })).toBe(true);
+    });
+
+    it("rejects auto_scrape_eligible: true when status !== approved", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0.8, auto_scrape_eligible: true, status: "discovered" })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0.8, auto_scrape_eligible: true, status: "pending_review" })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0.8, auto_scrape_eligible: true, status: "rejected" })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0.8, auto_scrape_eligible: true, status: "quarantined" })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0.8, auto_scrape_eligible: true, status: "approved" })).toBe(true);
+    });
+
+    it("rejects status approved when composite_score < 0.5", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0.4, status: "approved" })).toBe(false);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, composite_score: 0.5, status: "approved" })).toBe(true);
+    });
+
+    it("requires tor_circuit_isolation_required === true for tor_onion", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, network_tier: "tor_onion", tor_circuit_isolation_required: true })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, network_tier: "tor_onion", tor_circuit_isolation_required: false })).toBe(false);
+    });
+
+    it("accepts tor_circuit_isolation_required false for non-tor tiers", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, network_tier: "clearnet", tor_circuit_isolation_required: false })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, network_tier: "telegram_mtproto", tor_circuit_isolation_required: false })).toBe(true);
+      expect(isSourceCandidateRecord({ ...minimalCandidate, network_tier: "local", tor_circuit_isolation_required: false })).toBe(true);
+    });
+
+    it("accepts null llm_run_id", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, llm_run_id: null })).toBe(true);
+    });
+
+    it("rejects invalid timestamp", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, discovered_at: "not-a-date" })).toBe(false);
+    });
+
+    it("accepts unknown keys (additive wire contract)", () => {
+      expect(isSourceCandidateRecord({ ...minimalCandidate, extra_field: "ignored" })).toBe(true);
+    });
+  });
+
+  describe("isSourceCandidateListResponse guard", () => {
+    it("accepts a valid list response", () => {
+      expect(isSourceCandidateListResponse(minimalCandidateListResponse)).toBe(true);
+    });
+
+    it("accepts empty list", () => {
+      expect(isSourceCandidateListResponse({ total: 0, items: [] })).toBe(true);
+    });
+
+    it("rejects negative total", () => {
+      expect(isSourceCandidateListResponse({ total: -1, items: [] })).toBe(false);
+    });
+
+    it("rejects non-array items", () => {
+      expect(isSourceCandidateListResponse({ total: 1, items: "not-array" })).toBe(false);
+    });
+
+    it("rejects invalid items", () => {
+      expect(isSourceCandidateListResponse({ total: 1, items: [{ id: "cand-1" }] })).toBe(false);
+    });
+  });
+
+  describe("isCandidateApproveResponse guard", () => {
+    it("accepts a valid approve response", () => {
+      expect(isCandidateApproveResponse(minimalCandidateApproveResponse)).toBe(true);
+    });
+
+    it("rejects invalid candidate", () => {
+      expect(isCandidateApproveResponse({ ...minimalCandidateApproveResponse, candidate: { ...minimalCandidate, composite_score: -1 } })).toBe(false);
+    });
+
+    it("rejects invalid source", () => {
+      expect(isCandidateApproveResponse({ ...minimalCandidateApproveResponse, source: { ...minimalCandidateApproveResponse.source, composite_score: -1 } })).toBe(false);
+    });
+  });
+
+  describe("isScoutDiscoverResponse guard", () => {
+    it("accepts a valid discover response with task_id", () => {
+      expect(isScoutDiscoverResponse(minimalScoutDiscoverResponse)).toBe(true);
+    });
+
+    it("accepts a valid discover response with null task_id", () => {
+      expect(isScoutDiscoverResponse({ ...minimalScoutDiscoverResponse, task_id: null })).toBe(true);
+    });
+
+    it("accepts both status values", () => {
+      expect(isScoutDiscoverResponse({ ...minimalScoutDiscoverResponse, status: "queued" })).toBe(true);
+      expect(isScoutDiscoverResponse({ ...minimalScoutDiscoverResponse, status: "unavailable" })).toBe(true);
+    });
+
+    it("rejects invalid status", () => {
+      expect(isScoutDiscoverResponse({ ...minimalScoutDiscoverResponse, status: "running" })).toBe(false);
+    });
+
+    it("requires non-empty tenant_id", () => {
+      expect(isScoutDiscoverResponse({ ...minimalScoutDiscoverResponse, tenant_id: "" })).toBe(false);
+    });
+
+    it("accepts null detail", () => {
+      expect(isScoutDiscoverResponse({ ...minimalScoutDiscoverResponse, detail: null })).toBe(true);
+      expect(isScoutDiscoverResponse({ ...minimalScoutDiscoverResponse, detail: "some detail" })).toBe(true);
+    });
+  });
+
+  describe("isScoutRunRecord guard", () => {
+    it("accepts a valid run record", () => {
+      expect(isScoutRunRecord(minimalScoutRunRecord)).toBe(true);
+    });
+
+    it("accepts all valid task types", () => {
+      for (const taskType of ["architecture", "discovery", "extraction", "triage", "narrative", "review", "health_probe"] as const) {
+        expect(isScoutRunRecord({ ...minimalScoutRunRecord, task_type: taskType })).toBe(true);
+      }
+    });
+
+    it("accepts all valid providers", () => {
+      for (const provider of ["anthropic", "nvidia", "gemini"] as const) {
+        expect(isScoutRunRecord({ ...minimalScoutRunRecord, provider })).toBe(true);
+      }
+    });
+
+    it("accepts all valid efforts", () => {
+      for (const effort of ["low", "medium", "high"] as const) {
+        expect(isScoutRunRecord({ ...minimalScoutRunRecord, effort })).toBe(true);
+      }
+    });
+
+    it("accepts null error_detail", () => {
+      expect(isScoutRunRecord({ ...minimalScoutRunRecord, error_detail: null })).toBe(true);
+      expect(isScoutRunRecord({ ...minimalScoutRunRecord, error_detail: "some error" })).toBe(true);
+    });
+
+    it("rejects negative counters", () => {
+      expect(isScoutRunRecord({ ...minimalScoutRunRecord, prompt_tokens: -1 })).toBe(false);
+      expect(isScoutRunRecord({ ...minimalScoutRunRecord, completion_tokens: -1 })).toBe(false);
+      expect(isScoutRunRecord({ ...minimalScoutRunRecord, attempts: -1 })).toBe(false);
+      expect(isScoutRunRecord({ ...minimalScoutRunRecord, fallback_depth: -1 })).toBe(false);
+    });
+
+    it("rejects negative cost/latency", () => {
+      expect(isScoutRunRecord({ ...minimalScoutRunRecord, estimated_cost_usd: -1 })).toBe(false);
+      expect(isScoutRunRecord({ ...minimalScoutRunRecord, latency_ms: -1 })).toBe(false);
+    });
+
+    it("rejects invalid timestamp", () => {
+      expect(isScoutRunRecord({ ...minimalScoutRunRecord, created_at: "not-a-date" })).toBe(false);
+    });
+
+    it("accepts unknown keys (additive wire contract)", () => {
+      expect(isScoutRunRecord({ ...minimalScoutRunRecord, extra_field: "ignored" })).toBe(true);
+    });
+  });
+
+  describe("isScoutRunListResponse guard", () => {
+    it("accepts a valid list response", () => {
+      expect(isScoutRunListResponse(minimalScoutRunListResponse)).toBe(true);
+    });
+
+    it("accepts empty list", () => {
+      expect(isScoutRunListResponse({ total: 0, items: [] })).toBe(true);
+    });
+
+    it("rejects negative total", () => {
+      expect(isScoutRunListResponse({ total: -1, items: [] })).toBe(false);
+    });
+
+    it("rejects non-array items", () => {
+      expect(isScoutRunListResponse({ total: 1, items: "not-array" })).toBe(false);
+    });
+
+    it("rejects invalid items", () => {
+      expect(isScoutRunListResponse({ total: 1, items: [{ id: "run-1" }] })).toBe(false);
     });
   });
 });

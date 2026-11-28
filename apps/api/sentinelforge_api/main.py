@@ -42,6 +42,8 @@ from .probes import (
     ProbeSet,
     run_checks,
 )
+from .scout.router import router as scout_router
+from .scout.service import ScoutService
 
 PLACEHOLDER_SECRET: Final = "change-me-in-production"  # noqa: S105 - the shipped placeholder
 SERVICE_NAME: Final = "api"
@@ -90,6 +92,7 @@ def create_app(
     probe_timeout: float = PROBE_TIMEOUT_SECONDS,
     breach_service: BreachLookupService | None = None,
     crawler_service: CrawlerService | None = None,
+    scout_service: ScoutService | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
@@ -108,6 +111,8 @@ def create_app(
         app.state.breach_service = breaches
         crawler = crawler_service or CrawlerService.from_settings(settings)
         app.state.crawler_service = crawler
+        scout = scout_service or ScoutService.from_settings(settings)
+        app.state.scout_service = scout
         log.info(
             "api_started",
             version=_version(settings),
@@ -119,6 +124,7 @@ def create_app(
         try:
             yield
         finally:
+            await scout.aclose()
             await crawler.aclose()
             await breaches.aclose()
             await router.aclose()
@@ -254,6 +260,7 @@ def create_app(
 
     app.include_router(breaches_router)
     app.include_router(crawler_router)
+    app.include_router(scout_router)
 
     return app
 

@@ -9,6 +9,12 @@ import {
   isSourceRecord,
   isCrawlJobListResponse,
   isCrawlJobRecord,
+  isSourceCandidateListResponse,
+  isSourceCandidateRecord,
+  isCandidateApproveResponse,
+  isScoutDiscoverResponse,
+  isScoutRunListResponse,
+  isRecord,
 } from "@sentinelforge/shared-ts";
 import type { SchemaEnvelope } from "./schema";
 import type { StatusEnvelope, UpstreamEnvelope, UpstreamFailure } from "./status";
@@ -22,6 +28,11 @@ import type {
   SourceListResponse,
   CrawlJobRecord,
   CrawlJobListResponse,
+  SourceCandidateRecord,
+  SourceCandidateListResponse,
+  CandidateApproveResponse,
+  ScoutDiscoverResponse,
+  ScoutRunListResponse,
 } from "@sentinelforge/shared-ts";
 
 export const DEFAULT_API_INTERNAL_URL = "http://127.0.0.1:8000";
@@ -106,10 +117,20 @@ async function fetchUpstream<T>(
     let detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}`;
     try {
       const errorBody = await response.json();
-      if (errorBody && typeof errorBody === "object" && "detail" in errorBody) {
-        const detail = errorBody.detail;
-        if (typeof detail === "string" && detail.trim().length > 0) {
-          detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}: ${sanitizeDetail(detail)}`;
+      if (errorBody && typeof errorBody === "object") {
+        // Check FastAPI-style detail first
+        if ("detail" in errorBody) {
+          const detail = errorBody.detail;
+          if (typeof detail === "string" && detail.trim().length > 0) {
+            detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}: ${sanitizeDetail(detail)}`;
+          }
+        }
+        // Check SentinelForge standard error envelope
+        if (isRecord(errorBody.error) && typeof errorBody.error.message === "string") {
+          const detail = errorBody.error.message;
+          if (detail.trim().length > 0) {
+            detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}: ${sanitizeDetail(detail)}`;
+          }
         }
       }
     } catch {
@@ -175,10 +196,20 @@ async function postUpstream<T>(
     let detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}`;
     try {
       const errorBody = await response.json();
-      if (errorBody && typeof errorBody === "object" && "detail" in errorBody) {
-        const detail = errorBody.detail;
-        if (typeof detail === "string" && detail.trim().length > 0) {
-          detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}: ${sanitizeDetail(detail)}`;
+      if (errorBody && typeof errorBody === "object") {
+        // Check FastAPI-style detail first
+        if ("detail" in errorBody) {
+          const detail = errorBody.detail;
+          if (typeof detail === "string" && detail.trim().length > 0) {
+            detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}: ${sanitizeDetail(detail)}`;
+          }
+        }
+        // Check SentinelForge standard error envelope
+        if (isRecord(errorBody.error) && typeof errorBody.error.message === "string") {
+          const detail = errorBody.error.message;
+          if (detail.trim().length > 0) {
+            detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}: ${sanitizeDetail(detail)}`;
+          }
         }
       }
     } catch {
@@ -492,5 +523,151 @@ export function cancelCrawlJob(
     fetchImpl,
     timeoutMs,
     {},
+  );
+}
+
+// PR-06: AI Scout Dark-Web Source Discovery endpoints
+export type ScoutCandidatesEnvelope = UpstreamEnvelope<SourceCandidateListResponse>;
+export type ScoutCandidateEnvelope = UpstreamEnvelope<SourceCandidateRecord>;
+export type ScoutDiscoverEnvelope = UpstreamEnvelope<ScoutDiscoverResponse>;
+export type ScoutApproveEnvelope = UpstreamEnvelope<CandidateApproveResponse>;
+export type ScoutRunEnvelope = UpstreamEnvelope<ScoutRunListResponse>;
+
+export interface ScoutDiscoverPayload {
+  max_candidates?: number;
+  include_seeds?: boolean;
+}
+
+export interface CandidateApprovePayload {
+  name: string;
+  politeness_delay_seconds: number;
+  max_circuits_per_source: number;
+  enabled: boolean;
+}
+
+export interface CandidateActionPayload {
+  reason?: string;
+}
+
+export function fetchScoutCandidates(
+  baseUrl: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+  queryString = "",
+): Promise<ScoutCandidatesEnvelope> {
+  const suffix = queryString && queryString.startsWith("?") ? queryString : queryString ? `?${queryString}` : "";
+  return fetchUpstream(
+    {
+      path: `/api/v1/scout/candidates${suffix}`,
+      label: "scout-candidates",
+      model: "SourceCandidateListResponse",
+      guard: isSourceCandidateListResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+  );
+}
+
+export function postScoutDiscover(
+  baseUrl: string | null,
+  payload: ScoutDiscoverPayload,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<ScoutDiscoverEnvelope> {
+  return postUpstream(
+    {
+      path: "/api/v1/scout/discover",
+      label: "scout-discover",
+      model: "ScoutDiscoverResponse",
+      guard: isScoutDiscoverResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+    payload,
+  );
+}
+
+export function approveScoutCandidate(
+  baseUrl: string | null,
+  candidateId: string,
+  payload: CandidateApprovePayload,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<ScoutApproveEnvelope> {
+  return postUpstream(
+    {
+      path: `/api/v1/scout/candidates/${encodeURIComponent(candidateId)}/approve`,
+      label: "scout-candidate-approve",
+      model: "CandidateApproveResponse",
+      guard: isCandidateApproveResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+    payload,
+  );
+}
+
+export function rejectScoutCandidate(
+  baseUrl: string | null,
+  candidateId: string,
+  payload: CandidateActionPayload = {},
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<ScoutCandidateEnvelope> {
+  return postUpstream(
+    {
+      path: `/api/v1/scout/candidates/${encodeURIComponent(candidateId)}/reject`,
+      label: "scout-candidate-reject",
+      model: "SourceCandidateRecord",
+      guard: isSourceCandidateRecord,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+    payload,
+  );
+}
+
+export function quarantineScoutCandidate(
+  baseUrl: string | null,
+  candidateId: string,
+  payload: CandidateActionPayload = {},
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<ScoutCandidateEnvelope> {
+  return postUpstream(
+    {
+      path: `/api/v1/scout/candidates/${encodeURIComponent(candidateId)}/quarantine`,
+      label: "scout-candidate-quarantine",
+      model: "SourceCandidateRecord",
+      guard: isSourceCandidateRecord,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+    payload,
+  );
+}
+
+export function fetchScoutRuns(
+  baseUrl: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+  queryString = "",
+): Promise<ScoutRunEnvelope> {
+  const suffix = queryString && queryString.startsWith("?") ? queryString : queryString ? `?${queryString}` : "";
+  return fetchUpstream(
+    {
+      path: `/api/v1/scout/runs${suffix}`,
+      label: "scout-runs",
+      model: "ScoutRunListResponse",
+      guard: isScoutRunListResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
   );
 }

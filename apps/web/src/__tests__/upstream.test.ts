@@ -183,4 +183,161 @@ describe("fetchSchemaStatus", () => {
       expect(envelope.error.message).toContain("…");
     }
   });
+
+  it("extracts error.message from SentinelForge standard error envelope and redacts hostnames", async () => {
+    const envelope = await fetchSchemaStatus(
+      "http://api:8000",
+      respond(
+        { error: { message: "connection failed to http://secret-host.internal:8000 and 10.0.0.7:8000 api.internal" } },
+        503,
+      ),
+    );
+    expect(envelope.ok).toBe(false);
+    if (!envelope.ok) {
+      expect(envelope.error.kind).toBe("http");
+      expect(envelope.error.http_status).toBe(503);
+      const msg = envelope.error.message;
+      expect(msg).toContain("[URL]");
+      expect(msg).toContain("[HOST:PORT]");
+      expect(msg).not.toContain("secret-host.internal");
+      expect(msg).not.toContain("10.0.0.7");
+      expect(msg).not.toContain("api.internal");
+    }
+  });
+
+  it("prefers error.message over detail when both present", async () => {
+    const envelope = await fetchSchemaStatus(
+      "http://api:8000",
+      respond(
+        { detail: "fastapi detail", error: { message: "sentinelforge error message" } },
+        400,
+      ),
+    );
+    expect(envelope.ok).toBe(false);
+    if (!envelope.ok) {
+      expect(envelope.error.message).toContain("sentinelforge error message");
+    }
+  });
+});
+
+describe("PR-06 Scout upstream helpers", () => {
+  const mockCandidate = {
+    id: "cand-001",
+    source_type: "paste_site",
+    network_tier: "clearnet",
+    canonical_url_or_handle: "https://example.com",
+    discovered_via: "query" as const,
+    discovery_query: "breach forum",
+    reasoning: "Found via search",
+    watch_term_hit_rate: 0.8,
+    freshness_score: 0.9,
+    link_centrality_score: 0.7,
+    composite_score: 0.8,
+    admission_threshold: 0.5,
+    auto_scrape_eligible: false,
+    status: "discovered" as const,
+    tor_circuit_isolation_required: false,
+    evidence_doc_ids: ["doc-1"],
+    llm_run_id: "run-001",
+    discovered_at: "2026-01-15T10:00:00+00:00",
+  };
+
+  const mockCandidateList = { total: 1, items: [mockCandidate] };
+  const mockRun = {
+    id: "run-001",
+    task_type: "discovery" as const,
+    provider: "anthropic" as const,
+    model: "test-scout-model",
+    effort: "medium" as const,
+    prompt_tokens: 500,
+    completion_tokens: 200,
+    estimated_cost_usd: 0.003,
+    latency_ms: 1500,
+    attempts: 1,
+    fallback_depth: 0,
+    status: "succeeded",
+    error_detail: null,
+    created_at: "2026-01-15T10:00:00+00:00",
+  };
+  const mockRunList = { total: 1, items: [mockRun] };
+
+  const discoverResponse = { task_id: "task-001", status: "queued" as const, tenant_id: "tenant-001", detail: null };
+  const approveResponse = { candidate: mockCandidate, source: { id: "src-1", name: "Test", source_type: "paste_site" as const, network_tier: "clearnet" as const, canonical_url_or_handle: "https://example.com", politeness_delay_seconds: 30, max_circuits_per_source: 1, clearnet_fallback_allowed: true, tor_circuit_isolation_required: false, composite_score: 0.8, enabled: true, last_crawled_at: null, created_at: "2026-01-15T10:00:00+00:00" } };
+
+  it("fetchScoutCandidates calls correct path with query params", async () => {
+    let called = "";
+    const fetchImpl: typeof fetch = async (input) => {
+      called = String(input);
+      return respond(mockCandidateList)(input);
+    };
+    const envelope = await (await import("@/lib/upstream")).fetchScoutCandidates("http://api:8000", fetchImpl, 5000, "?status=discovered&min_score=0.5");
+    expect(called).toBe("http://api:8000/api/v1/scout/candidates?status=discovered&min_score=0.5");
+    expect(envelope.ok).toBe(true);
+  });
+
+  it("postScoutDiscover calls correct path with payload", async () => {
+    let called = "";
+    let calledBody: unknown;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      called = String(input);
+      calledBody = init?.body ? JSON.parse(init.body as string) : undefined;
+      return respond(discoverResponse)(input);
+    };
+    const { postScoutDiscover } = await import("@/lib/upstream");
+    const envelope = await postScoutDiscover("http://api:8000", { include_seeds: true }, fetchImpl, 5000);
+    expect(called).toBe("http://api:8000/api/v1/scout/discover");
+    expect(calledBody).toEqual({ include_seeds: true });
+    expect(envelope.ok).toBe(true);
+  });
+
+  it("approveScoutCandidate calls correct path with payload", async () => {
+    let called = "";
+    let calledBody: unknown;
+    const fetchImpl: typeof fetch = async (input, init) => {
+      called = String(input);
+      calledBody = init?.body ? JSON.parse(init.body as string) : undefined;
+      return respond(approveResponse)(input);
+    };
+    const { approveScoutCandidate } = await import("@/lib/upstream");
+    const envelope = await approveScoutCandidate("http://api:8000", "cand-001", { name: "Test", politeness_delay_seconds: 30, max_circuits_per_source: 1, enabled: true }, fetchImpl, 5000);
+    expect(called).toBe("http://api:8000/api/v1/scout/candidates/cand-001/approve");
+    expect(calledBody).toEqual({ name: "Test", politeness_delay_seconds: 30, max_circuits_per_source: 1, enabled: true });
+    expect(envelope.ok).toBe(true);
+  });
+
+  it("rejectScoutCandidate calls correct path", async () => {
+    let called = "";
+    const fetchImpl: typeof fetch = async (input) => {
+      called = String(input);
+      return respond(mockCandidate)(input);
+    };
+    const { rejectScoutCandidate } = await import("@/lib/upstream");
+    const envelope = await rejectScoutCandidate("http://api:8000", "cand-001", { reason: "spam" }, fetchImpl, 5000);
+    expect(called).toBe("http://api:8000/api/v1/scout/candidates/cand-001/reject");
+    expect(envelope.ok).toBe(true);
+  });
+
+  it("quarantineScoutCandidate calls correct path", async () => {
+    let called = "";
+    const fetchImpl: typeof fetch = async (input) => {
+      called = String(input);
+      return respond(mockCandidate)(input);
+    };
+    const { quarantineScoutCandidate } = await import("@/lib/upstream");
+    const envelope = await quarantineScoutCandidate("http://api:8000", "cand-001", { reason: "suspicious" }, fetchImpl, 5000);
+    expect(called).toBe("http://api:8000/api/v1/scout/candidates/cand-001/quarantine");
+    expect(envelope.ok).toBe(true);
+  });
+
+  it("fetchScoutRuns calls correct path", async () => {
+    let called = "";
+    const fetchImpl: typeof fetch = async (input) => {
+      called = String(input);
+      return respond(mockRunList)(input);
+    };
+    const { fetchScoutRuns } = await import("@/lib/upstream");
+    const envelope = await fetchScoutRuns("http://api:8000", fetchImpl, 5000);
+    expect(called).toBe("http://api:8000/api/v1/scout/runs");
+    expect(envelope.ok).toBe(true);
+  });
 });
