@@ -5,6 +5,10 @@ import {
   isSchemaStatusResponse,
   isSystemStatusResponse,
   isTorHealthStatus,
+  isSourceListResponse,
+  isSourceRecord,
+  isCrawlJobListResponse,
+  isCrawlJobRecord,
 } from "@sentinelforge/shared-ts";
 import type { SchemaEnvelope } from "./schema";
 import type { StatusEnvelope, UpstreamEnvelope, UpstreamFailure } from "./status";
@@ -14,6 +18,10 @@ import type {
   BreachSourceProvider,
   PwnedPasswordResponse,
   TorHealthStatus,
+  SourceRecord,
+  SourceListResponse,
+  CrawlJobRecord,
+  CrawlJobListResponse,
 } from "@sentinelforge/shared-ts";
 
 export const DEFAULT_API_INTERNAL_URL = "http://127.0.0.1:8000";
@@ -23,6 +31,25 @@ export const UPSTREAM_TIMEOUT_MS = 5000;
 // Live multi-provider breach fan-out has a 12 s per-provider budget on the API.
 export const BREACH_LOOKUP_TIMEOUT_MS = 20_000;
 export const PWNED_PASSWORD_TIMEOUT_MS = 15_000;
+
+/** Sanitize an error detail string for safe display in the browser. */
+function sanitizeDetail(detail: string): string {
+  // Strip http(s)://... URLs
+  let sanitized = detail.replace(/https?:\/\/[^\s]+/g, "[URL]");
+  // Strip host:port patterns (e.g., secret-host.internal:8000, 10.0.0.7:8000)
+  sanitized = sanitized.replace(/\b(?:[a-zA-Z0-9.-]+\.)+[a-zA-Z]{2,}:\d{1,5}\b/g, "[HOST:PORT]");
+  sanitized = sanitized.replace(/\b\d{1,3}(?:\.\d{1,3}){3}:\d{1,5}\b/g, "[HOST:PORT]");
+  // Strip bare internal-looking hostnames (e.g., api.internal, secret-host.internal)
+  sanitized = sanitized.replace(/\b(?:[a-zA-Z0-9-]+\.)+(?:internal|local|corp|lan)\b/g, "[HOST]");
+  // Strip control characters
+  // eslint-disable-next-line no-control-regex
+  sanitized = sanitized.replace(/[\x00-\x1F\x7F]/g, "");
+  // Cap length to 200 chars
+  if (sanitized.length > 200) {
+    sanitized = sanitized.slice(0, 200) + "…";
+  }
+  return sanitized;
+}
 
 export function resolveApiBaseUrl(env: Record<string, string | undefined>): string | null {
   const raw = (env.API_INTERNAL_URL ?? "").trim() || DEFAULT_API_INTERNAL_URL;
@@ -76,9 +103,21 @@ async function fetchUpstream<T>(
   }
 
   if (!response.ok) {
+    let detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}`;
+    try {
+      const errorBody = await response.json();
+      if (errorBody && typeof errorBody === "object" && "detail" in errorBody) {
+        const detail = errorBody.detail;
+        if (typeof detail === "string" && detail.trim().length > 0) {
+          detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}: ${sanitizeDetail(detail)}`;
+        }
+      }
+    } catch {
+      // Non-JSON error body; keep the default message
+    }
     return fail({
       kind: "http",
-      message: `${endpoint.label} endpoint returned HTTP ${response.status}`,
+      message: detailMessage,
       http_status: response.status,
     });
   }
@@ -133,9 +172,21 @@ async function postUpstream<T>(
   }
 
   if (!response.ok) {
+    let detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}`;
+    try {
+      const errorBody = await response.json();
+      if (errorBody && typeof errorBody === "object" && "detail" in errorBody) {
+        const detail = errorBody.detail;
+        if (typeof detail === "string" && detail.trim().length > 0) {
+          detailMessage = `${endpoint.label} endpoint returned HTTP ${response.status}: ${sanitizeDetail(detail)}`;
+        }
+      }
+    } catch {
+      // Non-JSON error body; keep the default message
+    }
     return fail({
       kind: "http",
-      message: `${endpoint.label} endpoint returned HTTP ${response.status}`,
+      message: detailMessage,
       http_status: response.status,
     });
   }
@@ -324,5 +375,122 @@ export function postPwnedPassword(
     fetchImpl,
     timeoutMs,
     { sha1_prefix: sha1Prefix, sha1_suffix: sha1Suffix },
+  );
+}
+
+// PR-05: Sources & Crawl Jobs endpoints
+export type SourcesEnvelope = UpstreamEnvelope<SourceListResponse>;
+export type SourceEnvelope = UpstreamEnvelope<SourceRecord>;
+export type CrawlJobsEnvelope = UpstreamEnvelope<CrawlJobListResponse>;
+export type CrawlJobEnvelope = UpstreamEnvelope<CrawlJobRecord>;
+
+export interface SourceCreatePayload {
+  name: string;
+  source_type: string;
+  network_tier: string;
+  canonical_url_or_handle: string;
+  politeness_delay_seconds: number;
+  max_circuits_per_source: number;
+  clearnet_fallback_allowed: boolean;
+  tor_circuit_isolation_required: boolean;
+}
+
+export interface CrawlJobCreatePayload {
+  source_id: string;
+}
+
+export function fetchSources(
+  baseUrl: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<SourcesEnvelope> {
+  return fetchUpstream(
+    {
+      path: "/api/v1/sources",
+      label: "sources-list",
+      model: "SourceListResponse",
+      guard: isSourceListResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+  );
+}
+
+export function postSource(
+  baseUrl: string | null,
+  payload: SourceCreatePayload,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<SourceEnvelope> {
+  return postUpstream(
+    {
+      path: "/api/v1/sources",
+      label: "source-create",
+      model: "SourceRecord",
+      guard: isSourceRecord,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+    payload,
+  );
+}
+
+export function fetchCrawlJobs(
+  baseUrl: string | null,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<CrawlJobsEnvelope> {
+  return fetchUpstream(
+    {
+      path: "/api/v1/crawl-jobs",
+      label: "crawl-jobs-list",
+      model: "CrawlJobListResponse",
+      guard: isCrawlJobListResponse,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+  );
+}
+
+export function postCrawlJob(
+  baseUrl: string | null,
+  payload: CrawlJobCreatePayload,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<CrawlJobEnvelope> {
+  return postUpstream(
+    {
+      path: "/api/v1/crawl-jobs",
+      label: "crawl-job-create",
+      model: "CrawlJobRecord",
+      guard: isCrawlJobRecord,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+    payload,
+  );
+}
+
+export function cancelCrawlJob(
+  baseUrl: string | null,
+  jobId: string,
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = UPSTREAM_TIMEOUT_MS,
+): Promise<CrawlJobEnvelope> {
+  return postUpstream(
+    {
+      path: `/api/v1/crawl-jobs/${encodeURIComponent(jobId)}/cancel`,
+      label: "crawl-job-cancel",
+      model: "CrawlJobRecord",
+      guard: isCrawlJobRecord,
+    },
+    baseUrl,
+    fetchImpl,
+    timeoutMs,
+    {},
   );
 }

@@ -113,4 +113,74 @@ describe("fetchSchemaStatus", () => {
       error: { kind: "invalid", message: "response does not match SchemaStatusResponse" },
     });
   });
+
+  it("surfaces FastAPI detail on 409", async () => {
+    const envelope = await fetchSchemaStatus(
+      "http://api:8000",
+      respond({ detail: "an active crawl job already exists for this source" }, 409),
+    );
+    expect(envelope.ok).toBe(false);
+    if (!envelope.ok) {
+      expect(envelope.error).toMatchObject({
+        kind: "http",
+        http_status: 409,
+        message: "schema endpoint returned HTTP 409: an active crawl job already exists for this source",
+      });
+    }
+  });
+
+  it("redacts internal URLs and host:port in detail", async () => {
+    const envelope = await fetchSchemaStatus(
+      "http://api:8000",
+      respond(
+        { detail: "connection failed to http://secret-host.internal:8000 and 10.0.0.7:8000 api.internal" },
+        503,
+      ),
+    );
+    expect(envelope.ok).toBe(false);
+    if (!envelope.ok) {
+      expect(envelope.error.kind).toBe("http");
+      expect(envelope.error.http_status).toBe(503);
+      const msg = envelope.error.message;
+      expect(msg).toContain("[URL]");
+      expect(msg).toContain("[HOST:PORT]");
+      expect(msg).not.toContain("secret-host.internal");
+      expect(msg).not.toContain("10.0.0.7");
+      expect(msg).not.toContain("api.internal");
+    }
+  });
+
+  it("keeps default message for non-JSON error body", async () => {
+    const envelope = await fetchSchemaStatus("http://api:8000", respond("<html>server error</html>", 500));
+    expect(envelope.ok).toBe(false);
+    if (!envelope.ok) {
+      expect(envelope.error).toMatchObject({
+        kind: "http",
+        http_status: 500,
+        message: "schema endpoint returned HTTP 500",
+      });
+    }
+  });
+
+  it("keeps default message for JSON without detail", async () => {
+    const envelope = await fetchSchemaStatus("http://api:8000", respond({ error: "bad request" }, 400));
+    expect(envelope.ok).toBe(false);
+    if (!envelope.ok) {
+      expect(envelope.error).toMatchObject({
+        kind: "http",
+        http_status: 400,
+        message: "schema endpoint returned HTTP 400",
+      });
+    }
+  });
+
+  it("caps detail length at 200 chars", async () => {
+    const longDetail = "x".repeat(250);
+    const envelope = await fetchSchemaStatus("http://api:8000", respond({ detail: longDetail }, 422));
+    expect(envelope.ok).toBe(false);
+    if (!envelope.ok) {
+      expect(envelope.error.message.length).toBeLessThanOrEqual("schema endpoint returned HTTP 422: ".length + 201);
+      expect(envelope.error.message).toContain("…");
+    }
+  });
 });

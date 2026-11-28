@@ -22,6 +22,8 @@ import {
   isBreachListResponse,
   isBreachLookupResponse,
   isCandidateStatus,
+  isCrawlJobListResponse,
+  isCrawlJobRecord,
   isCrawlJobStatus,
   isDependencyCheck,
   isEntityType,
@@ -41,6 +43,8 @@ import {
   isRiskLabel,
   isSchemaStatusResponse,
   isSeverity,
+  isSourceListResponse,
+  isSourceRecord,
   isSourceType,
   isStealerExposure,
   isSystemStatusResponse,
@@ -52,9 +56,13 @@ import {
   type BreachHit,
   type BreachListResponse,
   type BreachLookupResponse,
+  type CrawlJobRecord,
+  type CrawlJobListResponse,
   type ProviderLookupStatus,
   type PwnedPasswordResponse,
   type RiskLabel,
+  type SourceRecord,
+  type SourceListResponse,
   type StealerExposure,
 } from "@sentinelforge/shared-ts";
 import { describe, expect, it } from "vitest";
@@ -866,6 +874,319 @@ describe("shared-ts PR-04 breach types and guards", () => {
       expect(isPwnedPasswordResponse({ pwned: true, count: 1, checked_prefix: "ABC12345" })).toBe(
         true,
       );
+    });
+  });
+});
+
+describe("shared-ts PR-05 sources & crawl jobs types and guards", () => {
+  const minimalSourceRecord: SourceRecord = {
+    id: "src-001",
+    name: "Test Source",
+    source_type: "paste_site",
+    network_tier: "clearnet",
+    canonical_url_or_handle: "https://example.com",
+    politeness_delay_seconds: 30,
+    max_circuits_per_source: 1,
+    clearnet_fallback_allowed: true,
+    tor_circuit_isolation_required: false,
+    composite_score: 0.75,
+    enabled: true,
+    last_crawled_at: "2026-01-15T10:00:00+00:00",
+    created_at: "2026-01-01T00:00:00+00:00",
+  };
+
+  const minimalCrawlJobRecord: CrawlJobRecord = {
+    id: "job-001",
+    source_id: "src-001",
+    status: "running",
+    tor_circuit_id: "circuit-abc123",
+    pages_fetched: 42,
+    bytes_archived: 1024000,
+    error_detail: null,
+    started_at: "2026-01-15T10:00:00+00:00",
+    finished_at: "2026-01-15T10:05:00+00:00",
+    created_at: "2026-01-15T09:59:00+00:00",
+  };
+
+  const minimalSourceListResponse: SourceListResponse = {
+    total: 1,
+    items: [minimalSourceRecord],
+  };
+
+  const minimalCrawlJobListResponse: CrawlJobListResponse = {
+    total: 1,
+    items: [minimalCrawlJobRecord],
+  };
+
+  describe("SourceRecord guard", () => {
+    it("accepts a valid source record", () => {
+      expect(isSourceRecord(minimalSourceRecord)).toBe(true);
+    });
+
+    it("accepts tor_onion source with isolation required", () => {
+      const onionSource = {
+        ...minimalSourceRecord,
+        network_tier: "tor_onion" as const,
+        tor_circuit_isolation_required: true,
+        clearnet_fallback_allowed: false,
+        canonical_url_or_handle: "http://abcdef.onion",
+      };
+      expect(isSourceRecord(onionSource)).toBe(true);
+    });
+
+    it("accepts composite_score at boundaries 0.5 and 1", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, composite_score: 0.5 })).toBe(true);
+      expect(isSourceRecord({ ...minimalSourceRecord, composite_score: 1 })).toBe(true);
+    });
+
+    it("rejects composite_score below 0.5", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, composite_score: 0 })).toBe(false);
+      expect(isSourceRecord({ ...minimalSourceRecord, composite_score: 0.49 })).toBe(false);
+      expect(isSourceRecord({ ...minimalSourceRecord, composite_score: -0.1 })).toBe(false);
+    });
+
+    it("accepts null last_crawled_at", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, last_crawled_at: null })).toBe(true);
+    });
+
+    it("rejects unknown source_type", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, source_type: "unknown_type" })).toBe(false);
+    });
+
+    it("rejects unknown network_tier", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, network_tier: "darknet" })).toBe(false);
+    });
+
+    it("rejects composite_score outside 0..1", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, composite_score: -0.1 })).toBe(false);
+      expect(isSourceRecord({ ...minimalSourceRecord, composite_score: 1.1 })).toBe(false);
+    });
+
+    it("rejects politeness_delay_seconds outside 1..86400", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, politeness_delay_seconds: 0 })).toBe(false);
+      expect(isSourceRecord({ ...minimalSourceRecord, politeness_delay_seconds: -1 })).toBe(false);
+      expect(isSourceRecord({ ...minimalSourceRecord, politeness_delay_seconds: 86401 })).toBe(false);
+      expect(isSourceRecord({ ...minimalSourceRecord, politeness_delay_seconds: 30.5 })).toBe(false);
+    });
+
+    it("accepts max_circuits_per_source 0 for telegram_mtproto and local and 1..8 for tor_onion", () => {
+      expect(
+        isSourceRecord({
+          ...minimalSourceRecord,
+          source_type: "telegram_channel",
+          network_tier: "telegram_mtproto",
+          max_circuits_per_source: 0,
+          clearnet_fallback_allowed: false,
+          tor_circuit_isolation_required: false,
+        }),
+      ).toBe(true);
+      expect(
+        isSourceRecord({
+          ...minimalSourceRecord,
+          source_type: "local_corpus",
+          network_tier: "local",
+          max_circuits_per_source: 0,
+          clearnet_fallback_allowed: false,
+          tor_circuit_isolation_required: false,
+        }),
+      ).toBe(true);
+      expect(
+        isSourceRecord({
+          ...minimalSourceRecord,
+          network_tier: "tor_onion",
+          max_circuits_per_source: 8,
+          clearnet_fallback_allowed: false,
+          tor_circuit_isolation_required: true,
+        }),
+      ).toBe(true);
+    });
+
+    it("rejects max_circuits_per_source outside 0..8 or zero on tor_onion", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, max_circuits_per_source: -1 })).toBe(false);
+      expect(isSourceRecord({ ...minimalSourceRecord, max_circuits_per_source: 9 })).toBe(false);
+      expect(
+        isSourceRecord({
+          ...minimalSourceRecord,
+          network_tier: "tor_onion",
+          max_circuits_per_source: 0,
+          clearnet_fallback_allowed: false,
+          tor_circuit_isolation_required: true,
+        }),
+      ).toBe(false);
+    });
+
+    it("rejects tor_onion without required flags", () => {
+      // clearnet_fallback_allowed must be false
+      expect(
+        isSourceRecord({
+          ...minimalSourceRecord,
+          network_tier: "tor_onion",
+          max_circuits_per_source: 3,
+          clearnet_fallback_allowed: true,
+          tor_circuit_isolation_required: true,
+        }),
+      ).toBe(false);
+      // tor_circuit_isolation_required must be true
+      expect(
+        isSourceRecord({
+          ...minimalSourceRecord,
+          network_tier: "tor_onion",
+          max_circuits_per_source: 3,
+          clearnet_fallback_allowed: false,
+          tor_circuit_isolation_required: false,
+        }),
+      ).toBe(false);
+    });
+
+    it("rejects telegram_mtproto and local with non-zero circuits or fallback allowed", () => {
+      // telegram_mtproto: max_circuits_per_source must be 0
+      expect(
+        isSourceRecord({
+          ...minimalSourceRecord,
+          source_type: "telegram_channel",
+          network_tier: "telegram_mtproto",
+          max_circuits_per_source: 1,
+          clearnet_fallback_allowed: false,
+          tor_circuit_isolation_required: false,
+        }),
+      ).toBe(false);
+      // telegram_mtproto: clearnet_fallback_allowed must be false
+      expect(
+        isSourceRecord({
+          ...minimalSourceRecord,
+          source_type: "telegram_channel",
+          network_tier: "telegram_mtproto",
+          max_circuits_per_source: 0,
+          clearnet_fallback_allowed: true,
+          tor_circuit_isolation_required: false,
+        }),
+      ).toBe(false);
+      // local: max_circuits_per_source must be 0
+      expect(
+        isSourceRecord({
+          ...minimalSourceRecord,
+          source_type: "local_corpus",
+          network_tier: "local",
+          max_circuits_per_source: 1,
+          clearnet_fallback_allowed: false,
+          tor_circuit_isolation_required: false,
+        }),
+      ).toBe(false);
+      // local: clearnet_fallback_allowed must be false
+      expect(
+        isSourceRecord({
+          ...minimalSourceRecord,
+          source_type: "local_corpus",
+          network_tier: "local",
+          max_circuits_per_source: 0,
+          clearnet_fallback_allowed: true,
+          tor_circuit_isolation_required: false,
+        }),
+      ).toBe(false);
+    });
+
+    it("rejects non-boolean flags", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, clearnet_fallback_allowed: "yes" })).toBe(false);
+      expect(isSourceRecord({ ...minimalSourceRecord, tor_circuit_isolation_required: "no" })).toBe(false);
+    });
+
+    it("rejects invalid timestamp", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, created_at: "not-a-date" })).toBe(false);
+      expect(isSourceRecord({ ...minimalSourceRecord, last_crawled_at: "not-a-date" })).toBe(false);
+    });
+
+    it("accepts unknown keys (additive wire contract)", () => {
+      expect(isSourceRecord({ ...minimalSourceRecord, extra_field: "ignored" })).toBe(true);
+    });
+  });
+
+  describe("SourceListResponse guard", () => {
+    it("accepts a valid list response", () => {
+      expect(isSourceListResponse(minimalSourceListResponse)).toBe(true);
+    });
+
+    it("accepts empty list", () => {
+      expect(isSourceListResponse({ total: 0, items: [] })).toBe(true);
+    });
+
+    it("rejects negative total", () => {
+      expect(isSourceListResponse({ total: -1, items: [] })).toBe(false);
+    });
+
+    it("rejects non-array items", () => {
+      expect(isSourceListResponse({ total: 1, items: "not-array" })).toBe(false);
+    });
+
+    it("rejects invalid items", () => {
+      expect(isSourceListResponse({ total: 1, items: [{ id: "src-1" }] })).toBe(false);
+    });
+  });
+
+  describe("CrawlJobRecord guard", () => {
+    it("accepts a valid crawl job record", () => {
+      expect(isCrawlJobRecord(minimalCrawlJobRecord)).toBe(true);
+    });
+
+    it("accepts all valid statuses", () => {
+      for (const status of CRAWL_JOB_STATUSES) {
+        expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, status })).toBe(true);
+      }
+    });
+
+    it("accepts null tor_circuit_id", () => {
+      expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, tor_circuit_id: null })).toBe(true);
+    });
+
+    it("accepts null started_at and finished_at", () => {
+      expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, started_at: null, finished_at: null })).toBe(true);
+    });
+
+    it("accepts null error_detail", () => {
+      expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, error_detail: null })).toBe(true);
+    });
+
+    it("rejects unknown status", () => {
+      expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, status: "unknown" })).toBe(false);
+    });
+
+    it("rejects negative pages_fetched", () => {
+      expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, pages_fetched: -1 })).toBe(false);
+    });
+
+    it("rejects negative bytes_archived", () => {
+      expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, bytes_archived: -1 })).toBe(false);
+    });
+
+    it("rejects invalid timestamps", () => {
+      expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, created_at: "not-a-date" })).toBe(false);
+      expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, started_at: "not-a-date" })).toBe(false);
+      expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, finished_at: "not-a-date" })).toBe(false);
+    });
+
+    it("accepts unknown keys (additive wire contract)", () => {
+      expect(isCrawlJobRecord({ ...minimalCrawlJobRecord, extra_field: "ignored" })).toBe(true);
+    });
+  });
+
+  describe("CrawlJobListResponse guard", () => {
+    it("accepts a valid list response", () => {
+      expect(isCrawlJobListResponse(minimalCrawlJobListResponse)).toBe(true);
+    });
+
+    it("accepts empty list", () => {
+      expect(isCrawlJobListResponse({ total: 0, items: [] })).toBe(true);
+    });
+
+    it("rejects negative total", () => {
+      expect(isCrawlJobListResponse({ total: -1, items: [] })).toBe(false);
+    });
+
+    it("rejects non-array items", () => {
+      expect(isCrawlJobListResponse({ total: 1, items: "not-array" })).toBe(false);
+    });
+
+    it("rejects invalid items", () => {
+      expect(isCrawlJobListResponse({ total: 1, items: [{ id: "job-1" }] })).toBe(false);
     });
   });
 });

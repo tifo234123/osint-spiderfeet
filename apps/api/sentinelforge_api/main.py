@@ -28,6 +28,8 @@ from sentinelforge_shared.tor import CircuitManager, check_tor_health
 from . import __version__
 from .breaches.router import router as breaches_router
 from .breaches.service import BreachLookupService
+from .crawler.router import router as crawler_router
+from .crawler.service import CrawlerService
 from .logging import configure_logging, get_logger
 from .middleware import RequestContextMiddleware, install_error_handlers
 from .probes import (
@@ -87,6 +89,7 @@ def create_app(
     probes: ProbeSet | None = None,
     probe_timeout: float = PROBE_TIMEOUT_SECONDS,
     breach_service: BreachLookupService | None = None,
+    crawler_service: CrawlerService | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
@@ -103,6 +106,8 @@ def create_app(
         app.state.llm_router = router
         breaches = breach_service or BreachLookupService.from_settings(settings)
         app.state.breach_service = breaches
+        crawler = crawler_service or CrawlerService.from_settings(settings)
+        app.state.crawler_service = crawler
         log.info(
             "api_started",
             version=_version(settings),
@@ -114,6 +119,7 @@ def create_app(
         try:
             yield
         finally:
+            await crawler.aclose()
             await breaches.aclose()
             await router.aclose()
             await active.aclose()
@@ -247,6 +253,7 @@ def create_app(
         return settings.llm_providers_response()
 
     app.include_router(breaches_router)
+    app.include_router(crawler_router)
 
     return app
 

@@ -257,6 +257,41 @@ The API aggregates live breach and infostealer intelligence across XposedOrNot, 
   - Lookup returns `persisted: false`: check Postgres and MinIO readiness via `/health/ready`; lookups degrade gracefully and still return provider answers.
   - Web UI at `http://localhost:3000/modules/search` proxies through `/api/breaches`, `/api/breaches/lookup`, and `/api/breaches/pwned-password` using `API_INTERNAL_URL`.
 
+### 6.10 Crawl Engine, WARC Archival & Politeness
+
+The crawl engine collects approved clearnet and `.onion` sources over per-source isolated Tor circuits, enforces per-host politeness and crawl budgets, archives raw HTTP captures as gzipped WARC/1.1 objects in MinIO, and exposes source/job orchestration through the API and Web UI.
+
+- Architecture & invariants:
+  - **Isolated Tor egress (`TorHttpClient`):** every crawl fetch rides the source's isolated Tor circuit (`apps/worker/sentinelforge_worker/tasks.py`, Celery task `sentinelforge.crawl_source`). Redirects are never followed across hosts; same-host `Location` targets join the BFS frontier and cross-host redirects are dropped so `.onion` crawls never leak to clearnet or other hosts.
+  - **Per-host politeness (`PerHostPolitenessLimiter`):** uses an atomic Lua script in Redis (`RedisPolitenessStore`, key `politeness:<tenant_id>:<source_id>:<host>`) to serialize concurrent workers at `politeness_delay_seconds` (1–86400s). Falls back to process-local `InMemoryPolitenessStore` only when `REDIS_URL` is unset.
+  - **RFC 9309 `robots.txt` (`RobotsPolicy`):** fetched and cached per clearnet origin (24h TTL; 5m disallow TTL on 5xx or transport errors; 4xx allows). Skipped entirely for `.onion` hosts.
+  - **WARC/1.1 archival (`warc_writer.py`):** encodes each captured HTTP response as a gzipped ISO 28500 WARC/1.1 `response` record via `warcio` and uploads it content-addressed to `MINIO_BUCKET_WARC` (`sentinelforge-warc`, object-locked) at `tenants/<tenant_id>/sha256/<content_sha256>/capture.warc.gz`. Bodies exceeding `max_page_bytes` (default 5 MB) are truncated with `WARC-Truncated: length`.
+  - **Redaction, deduplication & checkpointing (`dedup.py`, `runner.py`):** visible text is extracted with invisible tags removed and vendor tokens (`nvapi-`, `sk-ant-`, `sk-`, `AIza`, `AKIA`, `gh*_`, `xox*`, JWTs), `Bearer` tokens, and `key=value` secrets scrubbed to `[REDACTED]`. Content is deduplicated by raw-body SHA-256 (`ContentDeduplicator`), and `CrawlCheckpoint` pops URLs from the frontier only after archival so crashed jobs resume cleanly without skipping pages.
+- API & Web endpoints:
+  - `GET /api/v1/sources` and `POST /api/v1/sources` — register and list sources (enforces `tor_onion` policy: `clearnet_fallback_allowed=false`, `tor_circuit_isolation_required=true`, `max_circuits_per_source` in `1..8`; `telegram_mtproto` and `local` require `max_circuits_per_source=0`).
+  - `GET /api/v1/crawl-jobs`, `POST /api/v1/crawl-jobs`, and `POST /api/v1/crawl-jobs/{id}/cancel` — enqueue, inspect, and cancel crawl jobs (enforces one active `queued`/`running` job per source via partial unique index `uq_crawl_jobs_one_active_per_source`, writing append-only `audit_log` rows for `source.create`, `crawl_job.enqueue`, and `crawl_job.cancel`).
+  - Web UI at `http://localhost:3000/modules/sources` proxies through same-origin `/api/sources`, `/api/crawl-jobs`, and `/api/crawl-jobs/[id]/cancel` with `Cache-Control: no-store`.
+- Smoke-test live endpoints (when the stack is running via `make up`):
+  ```bash
+  curl -s -X POST http://127.0.0.1:8000/api/v1/sources \
+    -H 'Content-Type: application/json' \
+    -d '{"name":"Synthetic Paste Source","source_type":"paste_site","network_tier":"clearnet","canonical_url_or_handle":"https://example.com","politeness_delay_seconds":10,"max_circuits_per_source":1,"enabled":true}' | jq
+
+  curl -s http://127.0.0.1:8000/api/v1/sources | jq
+
+  curl -s -X POST http://127.0.0.1:8000/api/v1/crawl-jobs \
+    -H 'Content-Type: application/json' \
+    -d '{"source_id":"<source-uuid>","max_pages":25,"max_bytes":5242880,"max_depth":2}' | jq
+
+  curl -s -X POST http://127.0.0.1:8000/api/v1/crawl-jobs/<job-uuid>/cancel | jq
+  ```
+- Troubleshooting:
+  - `HTTP 422 validation_error` on `POST /api/v1/sources`: verify network-tier policy (`tor_onion` forbids clearnet fallback and requires `tor_circuit_isolation_required=true` and `max_circuits_per_source` in `1..8`; `local`/`telegram_mtproto` require `max_circuits_per_source=0`; `composite_score` must be in `0.5..1.0`).
+  - `HTTP 409 conflict` on `POST /api/v1/crawl-jobs`: either the source is disabled or an active (`queued`/`running`) job already exists for that source — cancel the active job via `POST /api/v1/crawl-jobs/{id}/cancel` or wait for completion.
+  - `HTTP 503 database unavailable`: check `checks.postgres` on `/health/ready` and ensure `DATABASE_URL` is configured.
+  - Worker fails with `MINIO_ENDPOINT is not set` or WARC upload error: verify MinIO readiness (section 6.4) and that the object-locked `MINIO_BUCKET_WARC` bucket exists.
+  - Job stops with `stop_reason: "politeness_timeout"` or `"tor_unavailable"`: check Redis connectivity (section 6.3), `politeness_delay_seconds` vs `max_wait_seconds`, and Tor bootstrap/circuit health (section 6.8); resume from the returned `next_checkpoint`.
+
 ## 7. Rollback
 
 Decide first whether the bad change touched the database schema. The PR's **Migrations** section says so.

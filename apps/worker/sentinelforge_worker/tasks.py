@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import asdict
 from datetime import UTC, datetime
 from functools import lru_cache
 from typing import Any, Final, Literal
@@ -22,13 +23,42 @@ from sentinelforge_shared.schemas import (
     BreachSourceProvider,
     FindingType,
     LLMProvider,
+    NetworkTier,
     ProviderLookupState,
     ProviderLookupStatus,
     StealerExposure,
 )
-from sentinelforge_shared.tor import CircuitManager, check_tor_health
+from sentinelforge_shared.tor import (
+    CircuitManager,
+    TorHttpClient,
+    check_tor_health,
+    is_onion,
+    target_host,
+    validate_source_id,
+)
 
 from .celery_app import app
+from .crawler import (
+    CheckpointStore,
+    CrawlBudget,
+    CrawlCheckpoint,
+    CrawlEngine,
+    CrawlJobStateStore,
+    CrawlResult,
+    InMemoryCheckpointStore,
+    InMemoryPolitenessStore,
+    NoopCrawlJobStateStore,
+    PerHostPolitenessLimiter,
+    PolitenessStore,
+    PostgresCrawlJobStateStore,
+    RedisCheckpointStore,
+    RedisPolitenessStore,
+    RobotsPolicy,
+    archive_warc_to_minio,
+)
+from .crawler.runner import CheckpointHook, PageFetcher
+from .crawler.state import checkpoint_key
+from .crawler.warc_writer import ObjectWriter
 
 log = structlog.get_logger(__name__)
 
@@ -82,6 +112,385 @@ def tor_health() -> dict[str, Any]:
     status = asyncio.run(check_tor_health(get_settings(), circuit_manager()))
     log.info("tor_health", status=status.status, bootstrap_progress=status.bootstrap_progress)
     return {**status.model_dump(mode="json"), "timestamp": datetime.now(UTC).isoformat()}
+
+
+# ---------------------------------------------------------------- crawl
+
+CRAWL_TIERS: Final = frozenset({NetworkTier.CLEARNET, NetworkTier.TOR_ONION})
+ROBOTS_MAX_BYTES: Final = 524_288
+ROBOTS_MAX_REDIRECTS: Final = 5
+SUCCESS_STOPS: Final = frozenset({"completed", "max_pages", "max_bytes"})
+
+
+def build_crawl_fetcher(settings: SharedSettings, source_id: str) -> PageFetcher:
+    """Every crawl fetch, clearnet included, rides the source's own Tor circuit."""
+    return TorHttpClient(settings, circuit_manager(), source_id)
+
+
+def build_politeness_store(settings: SharedSettings) -> PolitenessStore:
+    if not settings.redis_url:
+        log.warning("crawl_politeness_process_local", reason="REDIS_URL is not set")
+        return InMemoryPolitenessStore()
+    import redis.asyncio as redis_asyncio
+
+    return RedisPolitenessStore(redis_asyncio.Redis.from_url(settings.redis_url))
+
+
+def build_checkpoint_store(settings: SharedSettings) -> CheckpointStore:
+    if not settings.redis_url:
+        log.warning("crawl_checkpoint_process_local", reason="REDIS_URL is not set")
+        return InMemoryCheckpointStore()
+    import redis.asyncio as redis_asyncio
+
+    return RedisCheckpointStore(redis_asyncio.Redis.from_url(settings.redis_url))
+
+
+def build_job_state_store(settings: SharedSettings) -> CrawlJobStateStore:
+    if not settings.database_url:
+        log.warning("crawl_job_state_not_persisted", reason="DATABASE_URL is not set")
+        return NoopCrawlJobStateStore()
+    return PostgresCrawlJobStateStore(settings.database_url)
+
+
+def build_object_writer(settings: SharedSettings) -> ObjectWriter:
+    if not settings.minio_endpoint:
+        raise RuntimeError("MINIO_ENDPOINT is not set; crawl captures cannot be archived")
+    from minio import Minio
+
+    secret = settings.minio_root_password
+    return Minio(
+        settings.minio_endpoint,
+        access_key=settings.minio_root_user,
+        secret_key=secret.get_secret_value() if secret is not None else "",
+        secure=settings.minio_secure,
+    )
+
+
+def crawl_circuit_id(source_id: str) -> str | None:
+    """The SOCKS username of the source's circuit, recorded on the job; None if unknown."""
+    try:
+        return circuit_manager().credentials(source_id).username
+    except Exception as exc:
+        log.warning("crawl_circuit_id_unavailable", error=type(exc).__name__)
+        return None
+
+
+def _check_tier(urls: list[str], tier: NetworkTier, what: str) -> None:
+    for url in urls:
+        if is_onion(url) != (tier is NetworkTier.TOR_ONION):
+            raise ValueError(f"{what} host {target_host(url)!r} does not match tier {tier.value}")
+
+
+def _parse_checkpoint(checkpoint: dict[str, Any]) -> CrawlCheckpoint:
+    try:
+        return CrawlCheckpoint.from_dict(checkpoint)
+    except (TypeError, KeyError) as exc:
+        raise ValueError(f"malformed crawl checkpoint ({type(exc).__name__})") from exc
+
+
+async def _record_failure(
+    job_state: CrawlJobStateStore,
+    tenant_id: str,
+    job_id: str,
+    source_id: str,
+    detail: str,
+    checkpoint: CrawlCheckpoint | None = None,
+) -> None:
+    """Best effort: a failing state write must not mask the error that ended the crawl."""
+    try:
+        await job_state.mark_finished(
+            tenant_id,
+            job_id,
+            source_id=source_id,
+            status="failed",
+            pages_fetched=checkpoint.pages_fetched if checkpoint is not None else 0,
+            bytes_archived=checkpoint.bytes_archived if checkpoint is not None else 0,
+            error_detail=detail,
+        )
+    except Exception as exc:
+        log.warning("crawl_job_state_write_failed", job_id=job_id, error=type(exc).__name__)
+
+
+async def _reject(
+    settings: SharedSettings, tenant_id: str, job_id: str, source_id: str, detail: str
+) -> None:
+    job_state = build_job_state_store(settings)
+    try:
+        await _record_failure(job_state, tenant_id, job_id, source_id, detail)
+    finally:
+        await job_state.aclose()
+
+
+@app.task(name="sentinelforge.crawl_source")
+def crawl_source(
+    source_id: str,
+    seed_urls: list[str],
+    network_tier: str,
+    politeness_delay_seconds: float = 10.0,
+    max_pages: int = 1000,
+    max_bytes: int = 50_000_000,
+    max_depth: int = 2,
+    checkpoint: dict[str, Any] | None = None,
+    tenant_id: str = "default",
+    job_id: str | None = None,
+) -> dict[str, Any]:
+    """One crawl pass of a source; resume a stopped pass by passing back ``next_checkpoint``.
+
+    With a ``job_id`` the pass also resumes by itself from the checkpoint the job's previous
+    run left in the checkpoint store, and keeps the job row up to date. ``next_checkpoint``
+    is null once the frontier is exhausted; ``status`` is ``skipped`` for a job that is no
+    longer queued or running."""
+    settings = get_settings()
+    try:
+        tier = NetworkTier(network_tier.strip().lower())
+        if tier not in CRAWL_TIERS:
+            raise ValueError(f"network tier {tier.value!r} is not crawled over HTTP")
+        validate_source_id(source_id)
+        if job_id is not None:
+            checkpoint_key(tenant_id, job_id)
+        resume = _parse_checkpoint(checkpoint) if checkpoint is not None else None
+        if resume is None:
+            _check_tier(seed_urls, tier, "seed")
+            CrawlEngine.seed_checkpoint(seed_urls)
+        else:
+            _check_tier([url for url, _ in resume.frontier], tier, "frontier")
+        budget = CrawlBudget(max_pages=max_pages, max_bytes=max_bytes, max_depth=max_depth)
+    except ValueError as exc:
+        if job_id is not None:
+            asyncio.run(_reject(settings, tenant_id, job_id, source_id, str(exc)))
+        raise
+    result = asyncio.run(
+        _crawl(
+            settings,
+            tenant_id,
+            source_id,
+            tier,
+            seed_urls,
+            politeness_delay_seconds,
+            budget,
+            resume,
+            job_id,
+        )
+    )
+    timestamp = datetime.now(UTC).isoformat()
+    if result is None:
+        log.info("crawl_source_skipped", job_id=job_id, source_id=source_id)
+        return {
+            "job_id": job_id,
+            "source_id": source_id,
+            "network_tier": tier.value,
+            "status": "skipped",
+            "stop_reason": None,
+            "detail": "job is not queued or running",
+            "pages_fetched": 0,
+            "bytes_archived": 0,
+            "duplicates_skipped": 0,
+            "robots_blocked": 0,
+            "http_errors": 0,
+            "truncated_pages": 0,
+            "warc_keys": [],
+            "documents": [],
+            "next_checkpoint": None,
+            "timestamp": timestamp,
+        }
+    state = result.checkpoint
+    log.info(
+        "crawl_source",
+        job_id=job_id,
+        source_id=source_id,
+        network_tier=tier.value,
+        stop_reason=result.stop_reason,
+        pages_fetched=state.pages_fetched,
+        bytes_archived=state.bytes_archived,
+    )
+    return {
+        "job_id": job_id,
+        "source_id": source_id,
+        "network_tier": tier.value,
+        "status": "completed" if result.finished else "stopped",
+        "stop_reason": result.stop_reason,
+        "detail": result.detail,
+        "pages_fetched": state.pages_fetched,
+        "bytes_archived": state.bytes_archived,
+        "duplicates_skipped": state.duplicates_skipped,
+        "robots_blocked": state.robots_blocked,
+        "http_errors": state.http_errors,
+        "truncated_pages": state.truncated_pages,
+        "warc_keys": list(state.warc_keys),
+        "documents": [asdict(doc) for doc in result.documents],
+        "next_checkpoint": None if result.finished else state.to_dict(),
+        "timestamp": timestamp,
+    }
+
+
+async def _crawl(
+    settings: SharedSettings,
+    tenant_id: str,
+    source_id: str,
+    tier: NetworkTier,
+    seed_urls: list[str],
+    politeness_delay_seconds: float,
+    budget: CrawlBudget,
+    checkpoint: CrawlCheckpoint | None,
+    job_id: str | None = None,
+) -> CrawlResult | None:
+    """None when the job may not run; the job row and checkpoint store are settled here."""
+    checkpoint_store = build_checkpoint_store(settings)
+    job_state = build_job_state_store(settings)
+    try:
+        if job_id is None:
+            return await _run_engine(
+                settings,
+                tenant_id,
+                source_id,
+                seed_urls,
+                politeness_delay_seconds,
+                budget,
+                checkpoint,
+                None,
+            )
+        if not await job_state.mark_running(
+            tenant_id, job_id, tor_circuit_id=crawl_circuit_id(source_id)
+        ):
+            return None
+        try:
+            if checkpoint is None:
+                checkpoint = await checkpoint_store.load(tenant_id, job_id)
+                if checkpoint is not None:
+                    log.info("crawl_resumed", job_id=job_id, pages_fetched=checkpoint.pages_fetched)
+            if checkpoint is not None:
+                _check_tier([url for url, _ in checkpoint.frontier], tier, "frontier")
+        except ValueError as exc:
+            await _record_failure(job_state, tenant_id, job_id, source_id, str(exc))
+            raise
+
+        job = job_id
+        progress: list[CrawlCheckpoint | None] = [checkpoint]
+
+        async def persist(state: CrawlCheckpoint) -> None:
+            progress[0] = state
+            await checkpoint_store.save(tenant_id, job, state)
+            await job_state.update_progress(
+                tenant_id,
+                job,
+                pages_fetched=state.pages_fetched,
+                bytes_archived=state.bytes_archived,
+            )
+
+        # Exception, not BaseException: a worker shut down or cancelled mid-crawl leaves the
+        # job running, so the redelivered task resumes it from the checkpoint store.
+        try:
+            result = await _run_engine(
+                settings,
+                tenant_id,
+                source_id,
+                seed_urls,
+                politeness_delay_seconds,
+                budget,
+                checkpoint,
+                persist,
+            )
+        except Exception as exc:
+            await _record_failure(
+                job_state,
+                tenant_id,
+                job_id,
+                source_id,
+                f"{type(exc).__name__}: crawl aborted",
+                progress[0],
+            )
+            raise
+
+        state = result.checkpoint
+        if result.stop_reason in SUCCESS_STOPS:
+            if result.finished:
+                await checkpoint_store.delete(tenant_id, job_id)
+            else:
+                await checkpoint_store.save(tenant_id, job_id, state)
+            await job_state.mark_finished(
+                tenant_id,
+                job_id,
+                source_id=source_id,
+                status="succeeded",
+                pages_fetched=state.pages_fetched,
+                bytes_archived=state.bytes_archived,
+                error_detail=None,
+            )
+        else:
+            await checkpoint_store.save(tenant_id, job_id, state)
+            await job_state.mark_finished(
+                tenant_id,
+                job_id,
+                source_id=source_id,
+                status="failed",
+                pages_fetched=state.pages_fetched,
+                bytes_archived=state.bytes_archived,
+                error_detail=f"{result.stop_reason}: {result.detail or 'crawl stopped'}",
+            )
+        return result
+    finally:
+        await checkpoint_store.aclose()
+        await job_state.aclose()
+
+
+async def _run_engine(
+    settings: SharedSettings,
+    tenant_id: str,
+    source_id: str,
+    seed_urls: list[str],
+    politeness_delay_seconds: float,
+    budget: CrawlBudget,
+    checkpoint: CrawlCheckpoint | None,
+    on_checkpoint: CheckpointHook | None,
+) -> CrawlResult:
+    writer = build_object_writer(settings)
+    store = build_politeness_store(settings)
+    fetcher = build_crawl_fetcher(settings, source_id)
+    limiter = PerHostPolitenessLimiter(
+        store, politeness_delay_seconds, namespace=f"{tenant_id}:{source_id}"
+    )
+
+    async def fetch_robots(url: str) -> tuple[int, str]:
+        """Redirects only within the host, so robots.txt never steers the circuit elsewhere.
+
+        A refused or endless redirect answers 403, which RFC 9309 reads as no rules."""
+        host = httpx.URL(url).host
+        target = httpx.URL(url)
+        for _ in range(ROBOTS_MAX_REDIRECTS + 1):
+            await limiter.acquire(str(target))
+            response = await fetcher.get(str(target), follow_redirects=False)
+            if not response.is_redirect:
+                body = response.content[:ROBOTS_MAX_BYTES]
+                return response.status_code, body.decode("utf-8", errors="replace")
+            target = target.join(response.headers["location"])
+            if target.host != host or target.scheme not in ("http", "https"):
+                log.info("crawl_robots_redirect_refused", reason="cross_host")
+                return 403, ""
+        return 403, ""
+
+    async def archive(content_sha256: str, warc: bytes) -> str:
+        return await asyncio.to_thread(
+            archive_warc_to_minio,
+            writer,
+            settings.minio_bucket_warc,
+            tenant_id,
+            content_sha256,
+            warc,
+        )
+
+    engine = CrawlEngine(
+        fetcher=fetcher,
+        archive=archive,
+        limiter=limiter,
+        robots=RobotsPolicy(fetch_robots, user_agent=settings.hibp_user_agent),
+        budget=budget,
+        on_checkpoint=on_checkpoint,
+    )
+    try:
+        return await engine.run(seed_urls, checkpoint)
+    finally:
+        await fetcher.aclose()
+        await store.aclose()
 
 
 # ---------------------------------------------------------------- breach lookup

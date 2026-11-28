@@ -76,6 +76,7 @@ def test_tasks_are_registered_under_stable_names() -> None:
         "sentinelforge.llm_probe",
         "sentinelforge.tor_health",
         "sentinelforge.breach_lookup",
+        "sentinelforge.crawl_source",
     } <= set(app.tasks)
 
 

@@ -100,6 +100,46 @@ export const CRAWL_JOB_STATUSES = [
 ] as const;
 export type CrawlJobStatus = (typeof CRAWL_JOB_STATUSES)[number];
 
+// PR-05: Sources & Crawl Jobs wire shapes
+export interface SourceRecord {
+  id: string;
+  name: string;
+  source_type: SourceType;
+  network_tier: NetworkTier;
+  canonical_url_or_handle: string;
+  politeness_delay_seconds: number;
+  max_circuits_per_source: number;
+  clearnet_fallback_allowed: boolean;
+  tor_circuit_isolation_required: boolean;
+  composite_score: number;
+  enabled: boolean;
+  last_crawled_at: string | null;
+  created_at: string;
+}
+
+export interface SourceListResponse {
+  total: number;
+  items: SourceRecord[];
+}
+
+export interface CrawlJobRecord {
+  id: string;
+  source_id: string;
+  status: CrawlJobStatus;
+  tor_circuit_id: string | null;
+  pages_fetched: number;
+  bytes_archived: number;
+  error_detail: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export interface CrawlJobListResponse {
+  total: number;
+  items: CrawlJobRecord[];
+}
+
 export const USER_ROLES = ["admin", "analyst", "viewer"] as const;
 export type UserRole = (typeof USER_ROLES)[number];
 
@@ -798,5 +838,75 @@ export function isPwnedPasswordResponse(value: unknown): value is PwnedPasswordR
     typeof value.pwned === "boolean" &&
     isNonNegativeInteger(value.count) &&
     isNonEmptyString(value.checked_prefix)
+  );
+}
+
+// PR-05: Sources & Crawl Jobs type guards
+export function isSourceRecord(value: unknown): value is SourceRecord {
+  if (!isRecord(value)) return false;
+  const networkTier = value.network_tier;
+  const maxCircuits = value.max_circuits_per_source;
+  const validCircuits =
+    isNonNegativeInteger(maxCircuits) &&
+    maxCircuits <= 8 &&
+    (networkTier !== "tor_onion" || maxCircuits >= 1) &&
+    (networkTier !== "telegram_mtproto" && networkTier !== "local" || maxCircuits === 0);
+  const validFallback =
+    (networkTier !== "tor_onion" && networkTier !== "telegram_mtproto" && networkTier !== "local") ||
+    (value.clearnet_fallback_allowed === false &&
+      (networkTier === "tor_onion" ? value.tor_circuit_isolation_required === true : true));
+  return (
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.name) &&
+    isSourceType(value.source_type) &&
+    isNetworkTier(networkTier) &&
+    isNonEmptyString(value.canonical_url_or_handle) &&
+    Number.isSafeInteger(value.politeness_delay_seconds) &&
+    (value.politeness_delay_seconds as number) >= 1 &&
+    (value.politeness_delay_seconds as number) <= 86400 &&
+    validCircuits &&
+    typeof value.clearnet_fallback_allowed === "boolean" &&
+    typeof value.tor_circuit_isolation_required === "boolean" &&
+    validFallback &&
+    isFiniteNumber(value.composite_score) &&
+    value.composite_score >= 0.5 &&
+    value.composite_score <= 1.0 &&
+    typeof value.enabled === "boolean" &&
+    (value.last_crawled_at === null || isTimestamp(value.last_crawled_at)) &&
+    isTimestamp(value.created_at)
+  );
+}
+
+export function isSourceListResponse(value: unknown): value is SourceListResponse {
+  return (
+    isRecord(value) &&
+    isNonNegativeInteger(value.total) &&
+    Array.isArray(value.items) &&
+    value.items.every(isSourceRecord)
+  );
+}
+
+export function isCrawlJobRecord(value: unknown): value is CrawlJobRecord {
+  if (!isRecord(value)) return false;
+  return (
+    isNonEmptyString(value.id) &&
+    isNonEmptyString(value.source_id) &&
+    isCrawlJobStatus(value.status) &&
+    isNullableString(value.tor_circuit_id) &&
+    isNonNegativeInteger(value.pages_fetched) &&
+    isNonNegativeInteger(value.bytes_archived) &&
+    isNullableString(value.error_detail) &&
+    (value.started_at === null || isTimestamp(value.started_at)) &&
+    (value.finished_at === null || isTimestamp(value.finished_at)) &&
+    isTimestamp(value.created_at)
+  );
+}
+
+export function isCrawlJobListResponse(value: unknown): value is CrawlJobListResponse {
+  return (
+    isRecord(value) &&
+    isNonNegativeInteger(value.total) &&
+    Array.isArray(value.items) &&
+    value.items.every(isCrawlJobRecord)
   );
 }
