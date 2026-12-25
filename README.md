@@ -10,7 +10,7 @@ A self-hosted OSINT platform that shows a security team what has leaked about th
 
 - **Breach search.** Look up an email or domain across Have I Been Pwned, XposedOrNot, LeakCheck, Hudson Rock and your own local corpus. You get one risk score and the reasons behind it.
 - **Private password check.** Only a short hash prefix leaves the browser (k-anonymity), never the password.
-- **Dark-web crawling.** Approved sources are crawled over Tor, each on its own isolated circuits. A failed Tor connection never falls back to the open web.
+- **Dark-web crawling.** Approved `.onion` sources are crawled over Tor, each on its own isolated circuits. If Tor fails, they never fall back to the open web.
 - **AI source discovery.** An AI scout proposes and scores new sources. A person approves them before anything is crawled.
 - **Findings with proof.** Every AI finding points to the exact text it came from, with a SHA-256 hash of the excerpt.
 - **Cost control.** Models from several providers with automatic fallback, a monthly spending cap and a log of every AI run.
