@@ -17,7 +17,7 @@ export function NavRail() {
           <span className="size-2 bg-signal-ok" />
         </span>
         <div className="leading-tight">
-          <p className="text-sm font-semibold tracking-tight">SentinelForge</p>
+          <p className="text-sm font-semibold tracking-tight">OSINT-SpiderFeet</p>
           <p className="telemetry text-[11px] text-ink-faint">breach intel · soc</p>
         </div>
       </div>

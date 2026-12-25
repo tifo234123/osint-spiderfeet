@@ -13,6 +13,28 @@
   --color-signal-warn: #fbbf24;
   --color-signal-down: #fb7185;
   --color-signal-idle: #64748b;
+
+  /* Names the shadcn/ui components expect, mapped to the palette above. */
+  --color-background: var(--color-panel);
+  --color-foreground: var(--color-ink);
+  --color-card: var(--color-panel);
+  --color-card-foreground: var(--color-ink);
+  --color-popover: var(--color-panel-raised);
+  --color-popover-foreground: var(--color-ink);
+  --color-primary: var(--color-signal-ok);
+  --color-primary-foreground: var(--color-void);
+  --color-secondary: #1f2c45;
+  --color-secondary-foreground: var(--color-ink);
+  --color-muted: var(--color-panel-raised);
+  --color-muted-foreground: var(--color-ink-muted);
+  --color-accent: var(--color-panel-raised);
+  --color-accent-foreground: var(--color-ink);
+  --color-destructive: #be3455;
+  --color-destructive-foreground: #fff1f3;
+  --color-border: var(--color-line);
+  --color-input: var(--color-line-strong);
+  --color-ring: var(--color-signal-ok);
+
   --font-sans: "Inter", "Segoe UI", ui-sans-serif, system-ui, -apple-system, sans-serif;
   --font-mono:
     "JetBrains Mono", "Cascadia Mono", ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
@@ -20,6 +42,15 @@
 
 html {
   color-scheme: dark;
+}
+
+/* Tailwind 4 defaults borders to currentColor. */
+@layer base {
+  *,
+  ::before,
+  ::after {
+    border-color: var(--color-line);
+  }
 }
 
 body {

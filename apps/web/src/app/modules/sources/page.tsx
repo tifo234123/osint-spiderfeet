@@ -13,10 +13,11 @@ const SourcesWorkspace = dynamic(
 
 export default function SourcesPage() {
   return (
-    <div className="container mx-auto px-4 py-6" data-testid="sources-page">
-      <header className="mb-6" data-testid="sources-header">
-        <h1 className="text-2xl font-semibold text-slate-100">Sources & Crawl Engine</h1>
-        <p className="mt-1 text-slate-400">
+    <div className="mx-auto max-w-6xl px-4 py-6 md:px-8 md:py-8" data-testid="sources-page">
+      <header className="mb-4 flex flex-col gap-2 border-b border-line pb-5" data-testid="sources-header">
+        <p className="telemetry text-[11px] text-ink-faint">SCE · source registry & crawl control</p>
+        <h1 className="text-xl font-semibold tracking-tight">Sources & Crawl Engine</h1>
+        <p className="max-w-2xl text-[14px] leading-relaxed text-ink-muted">
           Manage approved crawl sources and monitor live crawl jobs across Tor circuits.
         </p>
       </header>

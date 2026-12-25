@@ -1,6 +1,6 @@
-# SENTINELFORGE operator runbook
+# OSINT-SpiderFeet operator runbook
 
-How to set up, boot, check, test, troubleshoot and roll back a SENTINELFORGE stack. Architecture is in [ADR-001](adr/ADR-001-monorepo-and-architecture.md); the exact shape of every endpoint quoted here is in [the PR-01 contracts](contracts/pr-01-contracts.md).
+How to set up, boot, check, test, troubleshoot and roll back an OSINT-SpiderFeet stack. Architecture is in [ADR-001](adr/ADR-001-monorepo-and-architecture.md); the exact shape of every endpoint quoted here is in [the PR-01 contracts](contracts/pr-01-contracts.md).
 
 Every task has the same name on both platforms: `make <target>` on Linux/macOS, `./make.ps1 <target>` in Windows PowerShell. This runbook writes `make <target>`; on Windows read it as `./make.ps1 <target>`.
 
@@ -24,7 +24,7 @@ Every task has the same name on both platforms: `make <target>` on Linux/macOS, 
 ## 2. First-time setup
 
 ```bash
-git clone <repo-url> sentinelforge && cd sentinelforge
+git clone https://github.com/tifo234123/osint-spiderfeet && cd osint-spiderfeet
 cp .env.example .env          # Windows: Copy-Item .env.example .env
 corepack enable
 pnpm install

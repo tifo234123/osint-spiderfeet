@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to SENTINELFORGE. One entry per merged PR, newest first.
+All notable changes to OSINT-SpiderFeet. One entry per merged PR, newest first.
 
 ## [Unreleased]
 

@@ -137,7 +137,7 @@ def create_app(
             await active.aclose()
 
     app = FastAPI(
-        title="SentinelForge API",
+        title="OSINT-SpiderFeet API",
         version=__version__,
         lifespan=lifespan,
     )

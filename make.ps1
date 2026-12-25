@@ -1,7 +1,7 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-  Windows PowerShell parity for the SENTINELFORGE Makefile.
+  Windows PowerShell parity for the OSINT-SpiderFeet Makefile.
 .DESCRIPTION
   Runs stack, test, lint, typecheck, and secret scan targets with identical behaviour to Makefile.
 .EXAMPLE

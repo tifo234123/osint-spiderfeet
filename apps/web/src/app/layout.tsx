@@ -4,7 +4,7 @@ import { NavRail } from "@/components/nav-rail";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: { default: "SentinelForge", template: "%s · SentinelForge" },
+  title: { default: "OSINT-SpiderFeet", template: "%s · OSINT-SpiderFeet" },
   description: "Breach and dark-web intelligence for authorized defensive security teams.",
   robots: { index: false, follow: false },
 };
